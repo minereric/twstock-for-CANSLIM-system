@@ -13,11 +13,18 @@
 import type { Candle } from '../types';
 import type { ChipRow, Fundamental, InstRow } from './riskEngine';
 import { isEtfId } from './riskEngine';
+import { pickTradingWindow } from './tradingWindow';
+
+/** 近 10 個交易日內至少要有幾日法人資料，I 才計分（少於此數寧可回報資料不足） */
+export const MIN_INST_DAYS = 6;
+/** 法人資料最新日落後日 K 超過幾個交易日，就視為過期、不計分 */
+export const MAX_INST_LAG_DAYS = 3;
 
 export interface CanSlimResult {
   c: number | null; a: number | null; n: number | null; s: number | null; l: number | null; i: number | null; m: number | null;
   total: number; // 0~100，只含有資料的項目
   coverage: number; // 有資料的項目數（0~7）
+  reliable: boolean; // 資料是否足以參考：個股至少 5 項有資料、ETF 至少 3 項（A 目前永遠無資料）
   leaderStatus: 'LEADER' | 'LAGGARD' | 'EMERGING';
   rs5d: number | null; rs20d: number | null; rs60d: number | null; // 相對大盤的強弱分數 1~99
   notes: Partial<Record<'c' | 'a' | 'n' | 's' | 'l' | 'i' | 'm', string>>;
@@ -147,8 +154,9 @@ export function computeCanSlim(args: {
 
   // I
   let i: number | null = null;
-  const inst = [...(args.inst ?? [])].sort((x, y) => x.trade_date.localeCompare(y.trade_date)).slice(-10);
-  if (!etf && inst.length >= 3 && candles.length >= 10) {
+  const win = pickTradingWindow(args.inst ?? [], (r) => r.trade_date, candles, 10);
+  const inst = win.rows;
+  if (!etf && inst.length >= MIN_INST_DAYS && win.lag <= MAX_INST_LAG_DAYS && candles.length >= 10) {
     const net = inst.reduce((acc, r) => acc + (num(r.foreign_net) ?? 0) + (num(r.trust_net) ?? 0), 0);
     const avgVol = candles.slice(-10).reduce((acc, x) => acc + x.volume, 0) / 10;
     if (avgVol > 0) {
@@ -162,9 +170,11 @@ export function computeCanSlim(args: {
         chipTxt = `；千張大戶週變化 ${d >= 0 ? '+' : ''}${d.toFixed(2)} 點`;
       }
       i = r0(Math.max(0, Math.min(100, sc)));
-      notes.i = `近${inst.length}日外資+投信 ${Math.round(net / 1000).toLocaleString()} 張（占均量 ${(ratio * 100).toFixed(1)}%）${chipTxt}`;
+      const gapTxt = win.missing.length ? `；近${win.expected}個交易日缺 ${win.missing.length} 日` : '';
+      const lagTxt = win.lag > 0 ? `；法人資料落後 ${win.lag} 個交易日` : '';
+      notes.i = `近${inst.length}個交易日外資+投信 ${Math.round(net / 1000).toLocaleString()} 張（占均量 ${(ratio * 100).toFixed(1)}%）${chipTxt}${gapTxt}${lagTxt}`;
     }
-  } else notes.i = etf ? 'ETF 不適用' : '三大法人資料不足';
+  } else notes.i = etf ? 'ETF 不適用' : (win.lag > MAX_INST_LAG_DAYS ? `三大法人資料過期（落後 ${win.lag} 個交易日）` : `三大法人資料不足（近${win.expected || 10}個交易日僅 ${inst.length} 日，需 ≥${MIN_INST_DAYS}）`);
 
   // M
   const mk = marketScore(args.marketCandles ?? []);
@@ -176,5 +186,6 @@ export function computeCanSlim(args: {
   for (const [v, wt] of weights) if (v !== null) { sum += v * wt; w += wt; coverage++; }
   const total = w > 0 ? r0(sum / w) : 0;
   const leaderStatus: CanSlimResult['leaderStatus'] = l === null ? 'EMERGING' : l >= 75 ? 'LEADER' : l < 45 ? 'LAGGARD' : 'EMERGING';
-  return { c, a, n, s, l, i, m, total, coverage, leaderStatus, rs5d: rs5, rs20d: rs20, rs60d: rs60, notes };
+  const reliable = coverage >= (etf ? 3 : 5);
+  return { c, a, n, s, l, i, m, total, coverage, reliable, leaderStatus, rs5d: rs5, rs20d: rs20, rs60d: rs60, notes };
 }

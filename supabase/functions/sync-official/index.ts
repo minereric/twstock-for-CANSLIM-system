@@ -6,6 +6,8 @@
  * 節流：同一 job 在 MIN_GAP 內重複呼叫會直接略過（避免被濫用）。
  * 寫入使用平台自動注入的 SUPABASE_SERVICE_ROLE_KEY（只存在於 Edge Function 環境，不在前端／repo）。
  */
+import { aggregateTdcc, parseT86 } from '../_shared/official-parsers.ts';
+
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const SB_URL = Deno.env.get('SUPABASE_URL')!;
 const SB_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -181,73 +183,81 @@ async function jobFundamentals() {
   return { rows: rows.length, detail: used.join(',') };
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 寫入含「血統欄位」（source / fetched_at / big400_pct）的資料。
+ * 若 migration 20261129000000 尚未套用（欄位不存在），退回舊欄位寫入並回傳警告文字，
+ * 這樣「先部署函式、後套 migration」不會讓既有排程中斷。
+ */
+async function upsertWithLineage(table: string, rows: Record<string, unknown>[], onConflict: string, extraCols: string[]): Promise<string> {
+  try {
+    await sbUpsert(table, rows, onConflict);
+    return '';
+  } catch (e) {
+    if (!/PGRST204|column|schema cache/i.test(String((e as Error).message))) throw e;
+    const legacy = rows.map((r) => {
+      const c = { ...r };
+      for (const k of extraCols) delete c[k];
+      return c;
+    });
+    await sbUpsert(table, legacy, onConflict);
+    return '；⚠ migration 20261129 尚未套用，已略過 ' + extraCols.join('/');
+  }
+}
+
 /* ---------------- chip (TDCC) ---------------- */
 async function jobChip() {
   const symbols = new Set(await relevantSymbols());
   const text = await getText('https://smart.tdcc.com.tw/opendata/getOD.ashx?id=1-5', 100000);
-  const lines = text.split('\n');
-  const agg = new Map<string, { date: string; big?: number; bigCnt?: number; total?: number }>();
-  for (let i = 1; i < lines.length; i++) {
-    const c = lines[i].replace(/\r$/, '').split(',');
-    if (c.length < 6) continue;
-    const id = c[1].trim(); // TDCC 代號以空白補滿 6 碼
-    if (!symbols.has(id)) continue;
-    const level = c[2].trim();
-    const a = agg.get(id) ?? { date: c[0].trim() };
-    if (level === '15') { a.big = num(c[5]) ?? undefined; a.bigCnt = num(c[3]) ?? undefined; }
-    if (level === '17') a.total = num(c[3]) ?? undefined;
-    agg.set(id, a);
-  }
-  const rows = [...agg.entries()]
-    .filter(([, a]) => a.big !== undefined)
-    .map(([id, a]) => ({
-      stock_id: id,
-      data_date: `${a.date.slice(0, 4)}-${a.date.slice(4, 6)}-${a.date.slice(6, 8)}`,
-      big_holder_pct: a.big, big_holder_cnt: a.bigCnt ?? null, total_holders: a.total ?? null,
-    }));
-  if (rows.length === 0) throw new Error(`集保資料無符合標的 len=${text.length} lines=${lines.length} symbols=${symbols.size} agg=${agg.size} l1=${lines[1]?.slice(0, 60)}`);
-  await sbUpsert('chip_weekly', rows, 'stock_id,data_date');
-  return { rows: rows.length, detail: `date=${rows[0].data_date}` };
+  const found = aggregateTdcc(text, symbols);
+  if (found.length === 0) throw new Error(`集保資料無符合標的 len=${text.length} lines=${text.split('\n').length} symbols=${symbols.size} l1=${text.split('\n')[1]?.slice(0, 60)}`);
+  const now = new Date().toISOString();
+  const rows = found.map((r) => ({ ...r, source: 'TDCC_1-5', fetched_at: now }));
+  const warn = await upsertWithLineage('chip_weekly', rows, 'stock_id,data_date', ['big400_pct', 'source', 'fetched_at']);
+  return { rows: rows.length, detail: `date=${rows[0].data_date}${warn}` };
 }
 
 /* ---------------- institutional (T86) ---------------- */
 async function jobInst() {
   const symbols = new Set(await relevantSymbols());
-  const out: Record<string, unknown>[] = [];
   const dates: string[] = [];
   for (let d = 0; d < 16; d++) {
     const t = new Date(Date.now() + 8 * 3600e3 - d * 86400e3);
     if ([0, 6].includes(t.getUTCDay())) continue;
     dates.push(t.toISOString().slice(0, 10).replace(/-/g, ''));
   }
-  let got = 0;
+  const out: Record<string, unknown>[] = [];
+  const stats = { ok: 0, no_data: 0, error: 0 };
+  const errors: string[] = [];
+  const deadline = Date.now() + 100_000; // Edge Function 時限內收尾，不讓單次呼叫被硬中斷
+  const fetchedAt = new Date().toISOString();
+
   for (const date of dates) {
-    if (got >= 10) break;
+    if (stats.ok >= 10) break;
+    if (Date.now() > deadline) { stats.error++; errors.push(`逾時，${date} 之前未查`); break; }
     try {
       const j = JSON.parse(await getText(`https://www.twse.com.tw/rwd/zh/fund/T86?date=${date}&selectType=ALLBUT0999&response=json`, 15000));
-      if (j.stat !== 'OK' || !Array.isArray(j.data)) continue;
-      const f: string[] = j.fields;
-      const iId = f.indexOf('證券代號');
-      const iF = f.findIndex((x) => x.startsWith('外陸資買賣超股數(不含外資自營商)'));
-      const iT = f.indexOf('投信買賣超股數');
-      const iD = f.indexOf('自營商買賣超股數');
-      if (iId < 0 || iF < 0 || iT < 0 || iD < 0) throw new Error(`T86 欄位異動: ${f.join('|')}`);
-      for (const r of j.data as string[][]) {
-        const id = String(r[iId]).trim();
-        if (!symbols.has(id)) continue;
-        out.push({
-          stock_id: id, trade_date: `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`,
-          foreign_net: num(r[iF]), trust_net: num(r[iT]), dealer_net: num(r[iD]),
-        });
+      const rows = parseT86(j, symbols, date);
+      if (rows === null) stats.no_data++; // 休市日或尚未公布
+      else {
+        stats.ok++;
+        for (const r of rows) out.push({ ...r, source: 'TWSE_T86', fetched_at: fetchedAt });
       }
-      got++;
     } catch (e) {
-      if (String((e as Error).message).includes('欄位異動')) throw e;
+      const msg = String((e as Error).message ?? e);
+      if (msg.includes('欄位異動')) throw e;
+      stats.error++; // 連線失敗／逾時／被限流：與「休市」分開記，不再悄悄吞掉
+      errors.push(`${date}: ${msg.slice(0, 80)}`);
     }
+    await sleep(1700); // 證交所對頻繁請求會封鎖（社群回報約每 5 秒 3 次），保守間隔
   }
-  if (out.length === 0) throw new Error('T86 無資料');
-  await sbUpsert('institutional_daily', out, 'stock_id,trade_date');
-  return { rows: out.length, detail: `days=${got}` };
+  const detail = `days_ok=${stats.ok} no_data=${stats.no_data} error=${stats.error}`;
+  if (out.length === 0) throw new Error(`T86 無資料 ${detail} ${errors.slice(0, 3).join(' | ')}`);
+  const warn = await upsertWithLineage('institutional_daily', out, 'stock_id,trade_date', ['source', 'fetched_at']);
+  // 有日期因連線錯誤而缺漏 → 已寫入取得的部分，但整體標記失敗，讓 sync_log 看得到、下次排程會重跑
+  if (stats.error > 0) throw new Error(`T86 部分日期失敗（已寫入 ${out.length} 筆）：${detail}；${errors.slice(0, 3).join(' | ')}`);
+  return { rows: out.length, detail: detail + warn };
 }
 
 const JOBS: Record<string, () => Promise<{ rows: number; detail: string }>> = {

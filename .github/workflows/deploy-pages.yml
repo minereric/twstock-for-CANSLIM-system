@@ -29,6 +29,10 @@ jobs:
 
       - run: npm ci
 
+      # 部署前先跑型別檢查與單元測試（測試全部使用模擬資料，不連外部網路）
+      - run: npx tsc --noEmit
+      - run: npm test
+
       # 只建置前端（Pages 是純靜態空間，不會執行 server.ts）
       # VITE_BASE 讓資源路徑變成 /<repo名稱>/assets/...，否則會指到網域根目錄而全部 404
       - run: npx vite build

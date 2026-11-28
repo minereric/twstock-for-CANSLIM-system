@@ -56,12 +56,20 @@ assert.equal(worstLevel(computeRisks({ stockId: '3481', candles: [], chip, inst 
 
 // CAN SLIM
 assert.equal(interp(25, [[0, 45], [25, 80], [50, 100]]), 80);
-const stockC = mk(ramp(100, 200, 260), 1000).map((c, i, a) => ({ ...c, volume: i > 0 && c.close > a[i - 1].close ? 2000 : 1000 }));
-const mktC = mk(ramp(100, 120, 260));
+// 法人窗口以日 K 的交易日為準，所以這裡的 K 線要用真實的平日日期（終點 2026-10-30）
+const weekdays = (n: number, endIso = '2026-10-30') => {
+  const out: string[] = [];
+  const d = new Date(`${endIso}T00:00:00Z`);
+  while (out.length < n) { if (![0, 6].includes(d.getUTCDay())) out.unshift(d.toISOString().slice(0, 10)); d.setUTCDate(d.getUTCDate() - 1); }
+  return out;
+};
+const dated = (cs: ReturnType<typeof mk>) => { const ds = weekdays(cs.length); return cs.map((c, i) => ({ ...c, time: ds[i] })); };
+const stockC = dated(mk(ramp(100, 200, 260), 1000)).map((c, i, a) => ({ ...c, volume: i > 0 && c.close > a[i - 1].close ? 2000 : 1000 }));
+const mktC = dated(mk(ramp(100, 120, 260)));
 const cs = computeCanSlim({
   stockId: '2330', candles: stockC, marketCandles: mktC,
   fundamental: { stock_id: '2330', revenue_yoy: 54.6, revenue_month: '11509' },
-  inst: Array.from({ length: 10 }, (_, i) => ({ stock_id: '2330', trade_date: `2026-10-${10 + i}`, foreign_net: 500, trust_net: 100, dealer_net: 0 })),
+  inst: stockC.slice(-10).map((c) => ({ stock_id: '2330', trade_date: c.time, foreign_net: 500, trust_net: 100, dealer_net: 0 })),
 });
 assert.equal(cs.c, 100);
 assert.equal(cs.a, null);

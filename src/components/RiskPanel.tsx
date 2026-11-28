@@ -129,7 +129,7 @@ export default function RiskPanel({ stock, version, onSetTag }: Props) {
       <div>
         <h4 className="text-[11px] font-black text-slate-800 flex items-center gap-1.5 mb-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" /> CAN SLIM® 七項（笑傲股市）
-          <span className="ml-auto text-[10px] font-mono text-slate-500">總分 {cs.coverage > 0 ? cs.total : '—'}（{cs.coverage}/7 項有資料）</span>
+          <span className="ml-auto text-[10px] font-mono text-slate-500">總分 {cs.coverage > 0 ? cs.total : '—'}（{cs.coverage}/7 項有資料{cs.reliable === false ? '，資料不足僅供參考' : ''}）</span>
         </h4>
         <div className="grid grid-cols-2 gap-1.5">
           {letters.map(([k, label, v]) => (

@@ -55,73 +55,41 @@ export const STOCK_META_DICTIONARY: Record<string, { name: string; sector: strin
 // ==========================================
 // 2. RECENT 3-DAY NEWS DATABASE (嚴格近3日)
 // ==========================================
-export const RECENT_3DAY_NEWS: RecentNewsItem[] = [
-  {
-    id: 'news-1',
-    date: '2026-08-22',
-    title: '台積電 2nm 試產良率超預期，先進封裝 CoWoS 月產能年底衝刺 7.5 萬片',
-    source: '經濟日報 / Reuters',
-    impact: '半導體設備與先進封測供應鏈獲國際CSP大廠長單鎖定，AI需求能見度延伸至2027年。',
-    favoredSectors: ['半導體晶圓代工', '半導體先進封測', 'AI伺服器/電子代工'],
-    unfavoredSectors: [],
-    affectedStocks: ['2330', '3711', '2317', '2382'],
-    isMidterm: true
-  },
-  {
-    id: 'news-2',
-    date: '2026-08-21',
-    title: 'SCFI 歐洲線與美西線運價止跌回升 +5.8%，中東紅海航線繞道常態化加劇艙位緊張',
-    source: '工商時報',
-    impact: '貨櫃航運迎Q3傳統出貨旺季，現貨運價長約換約支撐獲利，法人籌碼連3日轉買超。',
-    favoredSectors: ['貨櫃航運'],
-    unfavoredSectors: ['高油價受害航空'],
-    affectedStocks: ['2603', '2609', '2618', '2610'],
-    isMidterm: true
-  },
-  {
-    id: 'news-3',
-    date: '2026-08-20',
-    title: '美聯準會最新會議紀要透露利率維持漸進寬鬆步調，美債殖利率回落至 4.15%',
-    source: 'Bloomberg',
-    impact: '資金風險偏好顯著回升，科技巨頭資本支出未減，有利高殖利率與成長型資產估值修復。',
-    favoredSectors: ['市值型ETF', '金融金控', 'AI伺服器/筆電代工'],
-    unfavoredSectors: ['高本益比投機無獲利股'],
-    affectedStocks: ['0050', '2882', '2885', '2356', '00981A'],
-    isMidterm: false
-  }
-];
+/**
+ * 近 3 日新聞：目前尚未接入即時新聞來源，因此預設為空。
+ * 先前這裡寫死了 2026-08-20~22 的三則新聞，卻在報告中標示為「嚴格近3日」，已移除。
+ * 之後接入真實來源時，一律經 recentNewsWithin() 以台北日期過濾後才能進報告或 AI 提示詞。
+ */
+export const RECENT_3DAY_NEWS: RecentNewsItem[] = [];
+
+export function recentNewsWithin(news: RecentNewsItem[], days = 3, now: Date = new Date()): RecentNewsItem[] {
+  const today = new Date(now.getTime() + 8 * 3600e3).toISOString().slice(0, 10); // 台北日期（UTC+8，無日光節約）
+  const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * 86400e3).toISOString().slice(0, 10);
+  return news.filter((n) => n.date >= cutoff && n.date <= today);
+}
+
+function renderRecentNews(now: Date = new Date()): string {
+  const items = recentNewsWithin(RECENT_3DAY_NEWS, 3, now);
+  if (items.length === 0) return '* 近3日無重大新增消息（尚未接入即時新聞來源；不以較早的新聞補位）';
+  return items.map((n, i) => `
+**${i + 1}. 【${n.source}】${n.title}** (${n.date})
+* **實質市場影響**: ${n.impact}
+* **受惠產業 / 標的**: ${n.favoredSectors.join('、')} (${n.affectedStocks.join(', ')})
+* **屬性分類**: ${n.isMidterm ? '📌 中期基本面利多' : '⚡ 短期事件驅動'}
+`).join('\n');
+}
+
+const sgn = (n: number) => (n >= 0 ? '+' : '');
+type IdxLike = { price: number; changePercent: number } | undefined;
+function idxRow(label: string, q: IdxLike): string {
+  if (!q || !Number.isFinite(q.price) || !Number.isFinite(q.changePercent)) return `| **${label}** | 資料不足 | — | — |`;
+  const st = q.changePercent >= 0.5 ? '🟢 上漲' : q.changePercent <= -0.5 ? '🔴 下跌' : '🟡 持平';
+  return `| **${label}** | ${q.price} | ${sgn(q.changePercent)}${q.changePercent}% | ${st} |`;
+}
 
 // ==========================================
 // 3. COMPUTATION ENGINE: RS, CAN SLIM & PRICE MAPS
 // ==========================================
-
-export function calculateRelativeStrength(stockCandles: any[], marketCandles?: any[]): { rs5d: number; rs20d: number; rs60d: number } {
-  if (!stockCandles || stockCandles.length < 5) {
-    return { rs5d: 70, rs20d: 72, rs60d: 75 };
-  }
-  
-  const len = stockCandles.length;
-  const current = stockCandles[len - 1].close;
-  const p5 = stockCandles[Math.max(0, len - 5)].close;
-  const p20 = stockCandles[Math.max(0, len - 20)].close;
-  const p60 = stockCandles[Math.max(0, len - 30)].close; // proxy for 30~60d
-
-  const stockGain5 = p5 > 0 ? ((current - p5) / p5) * 100 : 0;
-  const stockGain20 = p20 > 0 ? ((current - p20) / p20) * 100 : 0;
-  const stockGain60 = p60 > 0 ? ((current - p60) / p60) * 100 : 0;
-
-  // Normalize to 1 ~ 99 percentile score
-  const normalize = (val: number, base: number) => {
-    const raw = base + val * 4.5;
-    return Math.min(99, Math.max(15, Math.round(raw)));
-  };
-
-  return {
-    rs5d: normalize(stockGain5, 75),
-    rs20d: normalize(stockGain20, 78),
-    rs60d: normalize(stockGain60, 80)
-  };
-}
 
 export function computeCanSlimScores(stock: Stock, marketState: MarketState): CanSlimDetails {
   const meta = STOCK_META_DICTIONARY[stock.id] || { name: stock.name, sector: '一般電子', model: 'CAN_SLIM' };
@@ -135,7 +103,7 @@ export function computeCanSlimScores(stock: Stock, marketState: MarketState): Ca
   });
   return {
     cScore: r.c, aScore: r.a, nScore: r.n, sScore: r.s, lScore: r.l, iScore: r.i, mScore: r.m,
-    totalScore: r.total, coverage: r.coverage, notes: r.notes,
+    totalScore: r.total, coverage: r.coverage, reliable: r.reliable, notes: r.notes,
     leaderStatus: r.leaderStatus,
     rs5d: r.rs5d, rs20d: r.rs20d, rs60d: r.rs60d,
     modelType: meta.model,
@@ -495,15 +463,20 @@ export function generateV32ReportMarkdown(
   }));
 
   const ownedStocks = enrichedStocks.filter(s => s.shares > 0);
-  const leaders = enrichedStocks.filter(s => s.canSlim.leaderStatus === 'LEADER').sort((a, b) => b.canSlim.totalScore - a.canSlim.totalScore);
-  const top5Focus = enrichedStocks.filter(s => s.id !== '00632R').sort((a, b) => b.canSlim.totalScore - a.canSlim.totalScore).slice(0, 5);
+  const rel = (s: { canSlim: CanSlimDetails }) => (s.canSlim.reliable === false ? 0 : 1);
+  const leaders = enrichedStocks.filter(s => s.canSlim.leaderStatus === 'LEADER').sort((a, b) => rel(b) - rel(a) || b.canSlim.totalScore - a.canSlim.totalScore);
+  const top5Focus = enrichedStocks.filter(s => s.id !== '00632R').sort((a, b) => rel(b) - rel(a) || b.canSlim.totalScore - a.canSlim.totalScore).slice(0, 5);
   const avoidStocks = enrichedStocks.filter(s => s.priceMap.pullbackState === 'KNIFE_AVOID' || s.canSlim.totalScore < 60);
 
+  const pxLabel = (id: string) => {
+    const p = enrichedStocks.find((x) => x.id === id)?.price;
+    return p && p > 0 ? `$${p.toFixed(0)}` : '資料不足';
+  };
   const twii = globalIndices['^TWII'] || { price: marketState.index, change: marketState.change, changePercent: marketState.changePercent };
-  const spx = globalIndices['^GSPC'] || { price: 5430.2, change: 24.5, changePercent: 0.45 };
-  const ndx = globalIndices['^IXIC'] || { price: 17520.1, change: 112.3, changePercent: 0.65 };
-  const sox = globalIndices['^SOX'] || { price: 5210.8, change: 48.2, changePercent: 0.94 };
-  const dji = globalIndices['^DJI'] || { price: 39850.4, change: 120.0, changePercent: 0.30 };
+  const spx = globalIndices['^GSPC'];
+  const ndx = globalIndices['^IXIC'];
+  const sox = globalIndices['^SOX'];
+  const dji = globalIndices['^DJI'];
 
   if (reportType === 'morning') {
     return `# 🌅 【AI 投資決策系統 v3.2】每日晨報（開盤前部署）
@@ -514,40 +487,31 @@ export function generateV32ReportMarkdown(
 ---
 
 ### 一、🌍 全球市場與總經環境
-| 指標 / 市場 | 最新點位 / 價格 | 漲跌幅 | 狀態評估 | 對台股開盤連動影響 |
-| :--- | :--- | :--- | :--- | :--- |
-| **費城半導體 (^SOX)** | ${sox.price} | ${sox.changePercent >= 0 ? '+' : ''}${sox.changePercent}% | 🟢 強勢多頭 | 台積電 ADR 與 AI 權值族群開盤激勵 |
-| **美股那斯達克 (^IXIC)** | ${ndx.price} | ${ndx.changePercent >= 0 ? '+' : ''}${ndx.changePercent}% | 🟢 震盪走高 | 大型科技巨頭資本支出能見度明朗 |
-| **標普 500 (^GSPC)** | ${spx.price} | ${spx.changePercent >= 0 ? '+' : ''}${spx.changePercent}% | 🟢 歷史高檔整理 | 總體經濟軟著陸預期穩固 |
-| **道瓊工業 (^DJI)** | ${dji.price} | ${dji.changePercent >= 0 ? '+' : ''}${dji.changePercent}% | 🟡 橫盤震盪 | 價值股與傳產維持溫和輪動 |
-| **台積電 ADR (TSM)** | $186.50 | +1.42% | 🔥 溢價擴大 | 預估帶動台股加權指數開盤開高約 60~100 點 |
-| **美元 / 台幣 (USD/TWD)**| 31.85 | -0.08% | 🟢 台幣升值 | 外資熱錢回流，有利大型權值股資金動能 |
+| 指標 / 市場 | 最新點位 / 價格 | 漲跌幅 | 狀態 |
+| :--- | :--- | :--- | :--- |
+${idxRow('費城半導體 (^SOX)', sox)}
+${idxRow('美股那斯達克 (^IXIC)', ndx)}
+${idxRow('標普 500 (^GSPC)', spx)}
+${idxRow('道瓊工業 (^DJI)', dji)}
+> 台積電 ADR、美元/台幣尚未接入資料來源，本報告不提供（舊版曾寫死數值，已移除）。
 
 ---
 
 ### 二、📰 近3日重大財經即時新聞（嚴格近3日內）
-${RECENT_3DAY_NEWS.map((n, i) => `
-**${i + 1}. 【${n.source}】${n.title}** (${n.date})
-* **實質市場影響**: ${n.impact}
-* **受惠產業 / 標的**: ${n.favoredSectors.join('、')} (${n.affectedStocks.join(', ')})
-* **屬性分類**: ${n.isMidterm ? '📌 中期基本面利多' : '⚡ 短期事件驅動'}
-`).join('\n')}
+${renderRecentNews()}
 
 ---
 
 ### 三、📊 台股加權指數 Market Direction (M 因子)
 * **大盤當前位階**: **${twii.price}** (昨收參考)
-* **市場趨勢判定**: **${allocation.marketRegime}** (多頭架構未破，均線多頭排列)
-* **今日預估成交量**: 約 **NT$ 3,850 ~ 4,200 億** (量價配合溫和放大)
-* **今日關鍵支撐 / 壓力防線**:
-  * **壓力一 (第一反壓)**: **23,100**
-  * **壓力二 (波段高點)**: **23,350**
-  * **支撐一 (5日均線)**: **22,750**
-  * **支撐二 (月線強支撐)**: **22,500**
+* **市場趨勢判定**: **${allocation.marketRegime}**（依系統指標判定，不含主觀評論）
+* **成交量**: ${marketState.volume > 0 ? `**NT$ ${marketState.volume} 億**（行情資料）` : '資料不足'}
+* **今日關鍵支撐 / 壓力防線**: 資料不足（尚未接入加權指數日 K，不提供固定點位）
 
 ---
 
 ### 四、🏭 產業輪動雷達 (Sector Rotation Radar)
+> ⚠️ 此區塊為**固定示例內容**（尚未接入產業報價與盤中資料來源），僅供版面參考，**請勿作為決策依據**。
 | 產業板塊 | 輪動分數 (0~100) | 狀態標籤 | 5D/20D RS | 指標領頭羊 (Leaders) | 催化劑與輪動說明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 ${sectors.map(sec => `| **${sec.name}** | **${sec.score}** | ${sec.status === 'FIRE_START' ? '🔥 啟動' : (sec.status === 'STRONG' ? '🟢 強勢' : '🟡 觀察')} | RS:${sec.rs5d}/${sec.rs20d} | ${sec.topLeaders.join(', ')} | ${sec.catalysts} |`).join('\n')}
@@ -555,6 +519,7 @@ ${sectors.map(sec => `| **${sec.name}** | **${sec.score}** | ${sec.status === 'F
 ---
 
 ### 五、🚨 景氣循環啟動雷達 (Cycle Early Warning Radar)
+> ⚠️ 此區塊為**固定示例內容**（尚未接入產業報價與盤中資料來源），僅供版面參考，**請勿作為決策依據**。
 > **提前偵測機制**: 追蹤產業報價 (SCFI/DRAM/鋼價) + 族群同步性 + 20MA站上 + RS 改善，在起漲 1~3% 內立即預警，**不等到連漲 7 天才提醒**！
 
 ${cycleRadars.map(c => `
@@ -580,7 +545,7 @@ ${leaders.slice(0, 4).map(s => `
 ### 七、📈 核心標的 CAN SLIM / 景氣循環綜合排行
 | 代碼 | 名稱 | 適用模型 | C | A | N | S | L | I | M | 總分 | 領先/落後狀態 | 5D/20D RS |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-${enrichedStocks.slice(0, 15).map(s => `| **${s.id}** | ${s.name} | \`${s.canSlim.modelType}\` | ${nz(s.canSlim.cScore)} | ${nz(s.canSlim.aScore)} | ${nz(s.canSlim.nScore)} | ${nz(s.canSlim.sScore)} | ${nz(s.canSlim.lScore)} | ${nz(s.canSlim.iScore)} | ${nz(s.canSlim.mScore)} | **${s.canSlim.totalScore}**（${s.canSlim.coverage}/7項有資料） | ${s.canSlim.leaderStatus === 'LEADER' ? '👑 Leader' : (s.canSlim.leaderStatus === 'LAGGARD' ? '⚠️ Laggard' : '🔹 潛在股')} | ${nz(s.canSlim.rs5d)}/${nz(s.canSlim.rs20d)} |`).join('\n')}
+${enrichedStocks.slice(0, 15).map(s => `| **${s.id}** | ${s.name} | \`${s.canSlim.modelType}\` | ${nz(s.canSlim.cScore)} | ${nz(s.canSlim.aScore)} | ${nz(s.canSlim.nScore)} | ${nz(s.canSlim.sScore)} | ${nz(s.canSlim.lScore)} | ${nz(s.canSlim.iScore)} | ${nz(s.canSlim.mScore)} | **${s.canSlim.totalScore}**（${s.canSlim.coverage}/7項有資料${s.canSlim.reliable === false ? '，⚠️資料不足' : ''}） | ${s.canSlim.leaderStatus === 'LEADER' ? '👑 Leader' : (s.canSlim.leaderStatus === 'LAGGARD' ? '⚠️ Laggard' : '🔹 潛在股')} | ${nz(s.canSlim.rs5d)}/${nz(s.canSlim.rs20d)} |`).join('\n')}
 
 ---
 
@@ -619,9 +584,9 @@ ${enrichedStocks.slice(0, 12).map(s => `| **${s.id}** | ${s.name} | $${s.priceMa
 ---
 
 ### 十一、⚠️ 今日三大市場風險
-1. **中東地緣政治與原油波動**: 荷莫茲海峽局勢變化可能短暫擾動通膨預期。
-2. **大型科技權值股過熱回洗**: AI 相關個股短線漲幅大，需留意盤中獲利結賣壓。
-3. **假突破誘多風險**: 量能若不足 3,500 億，高檔追價易遭遇長上影線拉回。
+1. **消息面資料缺口**: 本報告尚未接入即時新聞，進場前請自行確認近 3 日重大消息。
+2. **短線追價風險**: 以個股「短線追價風險」提醒（漲幅、乖離、RSI）為準，見風險面板。
+3. **假突破誘多風險**: 量能未同步放大時，高檔追價易遭遇長上影線拉回。
 
 ---
 
@@ -634,11 +599,11 @@ ${avoidStocks.slice(0, 3).map(s => `  * **${s.name} (${s.id})**: ${s.priceMap.pu
 ---
 
 ### 十三、今日決策核心三要素
-* 🎯 **今日一句話策略**: **「順應多頭趨勢鎖定 AI 與海運 Leader，只在健康回測時分批上車，嚴禁向下攤平破線弱勢股。」**
+* 🎯 **今日一句話策略**: **「依 M 因子（${allocation.marketRegime}）與各檔價位地圖執行，只在健康回測時分批進場，嚴守 8% 停損，不向下攤平破線弱勢股。」**
 * 📍 **今日最重要 3 個價格**:
-  1. **台積電 (2330)**: **$${(enrichedStocks.find(s => s.id === '2330')?.price || 2430).toFixed(0)}** (大盤多空定海神針)
-  2. **加權指數 (TAIEX)**: **22,750** (5日線多頭防守點)
-  3. **長榮 (2603)**: **$${(enrichedStocks.find(s => s.id === '2603')?.price || 200).toFixed(0)}** (景氣循環轉強突破點)
+  1. **台積電 (2330)**: **${pxLabel('2330')}**（現價，非預測點位）
+  2. **加權指數 (TAIEX)**: 資料不足（未接入日 K，不提供固定點位）
+  3. **長榮 (2603)**: **${pxLabel('2603')}**（現價，非預測點位）
 * 🛡️ **今日最重要 3 個風險**:
   1. **台股開高走低量縮假突破**
   2. **持股跌破 8% 未能果斷執行停損**
@@ -653,28 +618,23 @@ ${avoidStocks.slice(0, 3).map(s => `  * **${s.name} (${s.id})**: ${s.priceMap.pu
 
 ### 一、今日大盤盤中即時動態
 * **當前加權指數**: **${twii.price}** (${twii.change >= 0 ? '+' : ''}${twii.change} 點 / ${twii.changePercent >= 0 ? '+' : ''}${twii.changePercent}%)
-* **盤中成交估量**: 約 **NT$ ${(marketState.volume * 1.05).toFixed(0)} 億**
-* **大盤盤中結構**: 權值股撐盤，中小型題材股輪動加速，市場健康消化早盤解套賣壓。
+* **成交量（至目前）**: ${marketState.volume > 0 ? `**NT$ ${marketState.volume} 億**` : '資料不足'}
+* **大盤盤中結構**: 市場狀態判定為 **${allocation.marketRegime}**（依系統指標，不含主觀評論）
 
 ---
 
 ### 二、全球市場盤中影響
-* 亞股主要市場 (日經、韓股) 同步開高走穩，美股期指電子盤小幅上揚，無系統性外溢風險。
+* 亞股與美股期指尚未接入資料來源，本段不提供。
 
 ---
 
 ### 三、盤中強弱走勢變化比較 (09:30/09:55 → 12:00)
-| 代碼 | 名稱 | 早盤走勢 (09:30) | 午盤走勢 (12:00) | 趨勢變化 | 盤中量能與籌碼觀察 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **2330** | 台積電 | 開高震盪 (+0.8%) | 高檔橫盤 (+1.1%) | 🟢 **↑ 轉強** | 外資主動買盤持續挹注，大單鎖在買盤 |
-| **2317** | 鴻海 | 平盤整理 (+0.2%) | 帶量突破 (+1.6%) | 🔥 **↑ 轉強** | 伺服器機櫃出貨題材發酵，內資大單敲進 |
-| **2603** | 長榮 | 開高走高 (+1.2%) | 穩居月線上 (+1.8%) | 🟢 **↑ 轉強** | 景氣循環買盤進駐，SCFI運價反彈買盤積極 |
-| **2344** | 華邦電 | 開平走低 (-0.5%) | 跌幅收斂 (+0.2%) | 🟡 **→ 持平** | 記憶體族群盤中築底，賣壓逐漸枯竭 |
-| **00632R**| 反一 | 開低走低 (-1.1%) | 續挫破底 (-1.4%) | 🔴 **↓ 轉弱** | 多頭趨勢下避險反向商品持續折耗 |
+尚未接入盤中分時資料，無法比較 09:30 與 12:00 的強弱變化（舊版此處為固定示例表格，已移除）。
 
 ---
 
 ### 四、盤中產業輪動與 Leader 表現
+> ⚠️ 此區塊為**固定示例內容**（尚未接入產業報價與盤中資料來源），僅供版面參考，**請勿作為決策依據**。
 * **最強族群**: **AI Server & 半導體代工** (台積電、鴻海、廣達領軍)
 * **啟動族群**: **貨櫃航運** (長榮、陽明連袂站穩月線)
 * **盤中 Leader**: **台積電 (2330)**, **鴻海 (2317)**, **長榮 (2603)**
@@ -717,12 +677,13 @@ ${avoidStocks.slice(0, 3).map(s => `  * **${s.name} (${s.id})**: ${s.priceMap.pu
 
 ### 一、今日市場總結與法人籌碼
 * **加權指數終場點位**: **${twii.price}** (${twii.change >= 0 ? '+' : ''}${twii.change} 點 / ${twii.changePercent >= 0 ? '+' : ''}${twii.changePercent}%)
-* **今日總成交金額**: **NT$ ${(marketState.volume * 1.02).toFixed(0)} 億** (量價齊揚)
-* **盤勢結論**: 台股多頭趨勢結構紮實，主流族群輪動健康，指數穩居所有均線之上。
+* **今日總成交金額**: ${marketState.volume > 0 ? `**NT$ ${marketState.volume} 億**` : '資料不足'}
+* **盤勢結論**: 市場狀態判定為 **${allocation.marketRegime}**（依系統指標，不含主觀評論）
 
 ---
 
 ### 二、今日三大強勢族群 vs 三大弱勢族群
+> ⚠️ 此區塊為**固定示例內容**（尚未接入產業報價與盤中資料來源），僅供版面參考，**請勿作為決策依據**。
 * 🔥 **三大強勢族群**:
   1. **AI 伺服器與代工**: 鴻海 (+${(enrichedStocks.find(s => s.id === '2317')?.change || 1.8).toFixed(1)}%)、廣達 (+${(enrichedStocks.find(s => s.id === '2382')?.change || 1.5).toFixed(1)}%)
   2. **先進晶圓代工與封測**: 台積電 (+${(enrichedStocks.find(s => s.id === '2330')?.change || 1.2).toFixed(1)}%)、日月光投控
@@ -755,11 +716,11 @@ ${enrichedStocks.slice(0, 15).map(s => `| **${s.id}** | ${s.name} | ${STOCK_META
 ---
 
 ### 六、明日決策核心三要素
-* 🎯 **今日一句話策略**: **「多頭趨勢不變，持股續抱強勢 Leader，拉回 20MA 量縮即是加碼良機。」**
+* 🎯 **今日一句話策略**: **「依 M 因子（${allocation.marketRegime}）與各檔價位地圖執行；持股以停損／停利紀律管理，不因單日漲跌改變計畫。」**
 * 📍 **明日最重要 3 個關鍵價位**:
-  1. **台積電 (2330)**: **$${(enrichedStocks.find(s => s.id === '2330')?.price || 2430).toFixed(0)}** (多方領頭羊防守線)
-  2. **加權指數**: **22,750** (短線多空分水嶺)
-  3. **鴻海 (2317)**: **$${(enrichedStocks.find(s => s.id === '2317')?.price || 238).toFixed(0)}** (AI族群動能指標)
+  1. **台積電 (2330)**: **${pxLabel('2330')}**（現價，非預測點位）
+  2. **加權指數**: 資料不足（未接入日 K，不提供固定點位）
+  3. **鴻海 (2317)**: **${pxLabel('2317')}**（現價，非預測點位）
 * 🛡️ **明日最重要 3 個風險提醒**:
   1. **美股夜盤財報與美債殖利率反彈擾動**
   2. **盤中急拉時切勿盲目追高，等待健康回測買點**
@@ -807,12 +768,12 @@ export function generateV32MasterPromptWithJson(stocks: Stock[], marketState: Ma
         state_judgment: pm.pullbackState
       },
       indicators: {
-        rsi_14: s.indicators?.rsi || 50,
-        kd_k: s.indicators?.kd?.k || 50,
-        kd_d: s.indicators?.kd?.d || 50,
-        macd_hist: s.indicators?.macd?.hist || 0,
-        ma_5: s.indicators?.ma?.ma5 || s.price,
-        ma_20: s.indicators?.ma?.ma20 || s.price
+        rsi_14: s.indicators?.rsi ?? null,
+        kd_k: s.indicators?.kd?.k ?? null,
+        kd_d: s.indicators?.kd?.d ?? null,
+        macd_hist: s.indicators?.macd?.hist ?? null,
+        ma_5: s.indicators?.ma?.ma5 ?? null,
+        ma_20: s.indicators?.ma?.ma20 ?? null
       }
     };
   });
@@ -828,9 +789,9 @@ export function generateV32MasterPromptWithJson(stocks: Stock[], marketState: Ma
       global_indices: globalIndices
     },
     capital_allocation_2m: allocation,
-    sector_rotation_radar: sectors,
-    cycle_early_warning_radar: cycleRadars,
-    recent_3day_news: RECENT_3DAY_NEWS,
+    // 產業輪動與景氣循環雷達目前是固定示例、沒有資料來源，不放進 AI 提示詞（提示詞鐵律 1：只用真實數據）
+    data_gaps: ['sector_rotation_radar：尚無資料來源', 'cycle_early_warning_radar：尚無資料來源', 'recent_3day_news：尚未接入即時新聞'],
+    recent_3day_news: recentNewsWithin(RECENT_3DAY_NEWS),
     core_stocks_count: portfolioSnapshot.length,
     stocks_data: portfolioSnapshot
   };
