@@ -9,6 +9,7 @@
  *  6 籌碼：大戶出脫              → 集保千張大戶週變化 + 三大法人近 5 日合計賣超
  */
 import type { Candle } from '../types';
+import { pickTradingWindow } from './tradingWindow';
 
 export type RiskLevel = 'high' | 'medium' | 'low' | 'ok' | 'nodata';
 
@@ -28,6 +29,7 @@ export interface ChipRow {
   stock_id: string;
   data_date: string;
   big_holder_pct: number | string | null;
+  big400_pct?: number | string | null; // 持股 400 張以上占比（2026-11-29 起同步；歷史無法回補）
   big_holder_cnt?: number | string | null;
   total_holders?: number | string | null;
 }
@@ -213,7 +215,8 @@ export function computeRisks(input: RiskInput): RiskAlert[] {
     out.push({ key: 'big_holder', title: '大戶／法人籌碼', level: 'ok', summary: 'ETF 不適用（申贖機制使籌碼意義不同）', source: '集保 TDCC／TWSE' });
   } else {
     const chip = [...(input.chip ?? [])].sort((a, b) => a.data_date.localeCompare(b.data_date));
-    const inst = [...(input.inst ?? [])].sort((a, b) => a.trade_date.localeCompare(b.trade_date)).slice(-5);
+    const win5 = pickTradingWindow(input.inst ?? [], (r) => r.trade_date, input.candles, 5);
+    const inst = win5.rows;
     const notes: string[] = [];
     let hits = 0;
     let have = false;
@@ -233,7 +236,7 @@ export function computeRisks(input: RiskInput): RiskAlert[] {
       const fi = inst.reduce((a, r) => a + (n(r.foreign_net) ?? 0), 0);
       const tr = inst.reduce((a, r) => a + (n(r.trust_net) ?? 0), 0);
       const sheets = (x: number) => Math.round(x / 1000).toLocaleString();
-      notes.push(`近${inst.length}日 外資 ${sheets(fi)} 張、投信 ${sheets(tr)} 張`);
+      notes.push(`近${inst.length}個交易日 外資 ${sheets(fi)} 張、投信 ${sheets(tr)} 張${win5.missing.length ? `（缺 ${win5.missing.length} 日）` : ''}`);
       if (fi + tr < 0 && fi < 0) hits++;
     }
     if (!have && chip.length === 0 && inst.length === 0) {

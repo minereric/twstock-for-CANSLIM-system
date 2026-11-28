@@ -225,6 +225,7 @@ export interface CanSlimDetails {
   mScore: number | null; // Market direction
   totalScore: number; // 0 ~ 100（僅計入有資料的項目）
   coverage: number; // 有資料的項目數（0~7）
+  reliable?: boolean; // 資料是否足以參考（見 canslim.ts）；false 時分數僅供參考
   notes?: Partial<Record<'c' | 'a' | 'n' | 's' | 'l' | 'i' | 'm', string>>;
   leaderStatus: 'LEADER' | 'LAGGARD' | 'EMERGING';
   rs5d: number | null;

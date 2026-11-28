@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Search, Plus, Check, TrendingUp, Sparkles, X } from 'lucide-react';
 import { searchTaiwanStocks, TAIWAN_STOCKS_DATABASE, StockSearchItem } from '../data/taiwanStocks';
+import { fetchInfo } from '../services/data';
 
 interface StockSearchAutocompleteProps {
   onSelectStock: (id: string, name: string, category?: string) => void;
@@ -51,15 +52,10 @@ export default function StockSearchAutocomplete({
     setIsSearchingOnline(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/stock/${encodeURIComponent(clean)}/info`);
-        if (res.ok && isMounted) {
-          const data = await res.json();
-          if (data.success && data.name && !data.name.startsWith('台股 ')) {
-            setOnlineInfo({
-              id: clean,
-              name: data.name,
-              category: data.isEtf ? 'ETF' : undefined
-            });
+        const info = await fetchInfo(clean); // Supabase Edge Function market-data?type=info（GitHub Pages 沒有 /api）
+        if (isMounted) {
+          if (info && info.name && !info.name.startsWith('台股 ')) {
+            setOnlineInfo({ id: clean, name: info.name, category: info.isEtf ? 'ETF' : undefined });
           } else {
             setOnlineInfo(null);
           }
@@ -112,12 +108,9 @@ export default function StockSearchAutocomplete({
 
     if (!name) {
       try {
-        const res = await fetch(`/api/stock/${encodeURIComponent(clean)}/info`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && data.name && !data.name.startsWith('台股 ')) {
-            name = data.name;
-          }
+        const info = await fetchInfo(clean);
+        if (info && info.name && !info.name.startsWith('台股 ')) {
+          name = info.name;
         }
       } catch (e) {
         // ignore
