@@ -7,6 +7,8 @@
  *   ※ 絕不再產生任何隨機／模擬價格。
  */
 
+import { timeFields, twseQuoteTime, yahooQuoteTime } from './quote-time.ts';
+
 export interface Quote {
   symbol: string;
   price: number;
@@ -20,7 +22,10 @@ export interface Quote {
   etf?: EtfIndicator; // ETF 才有：證交所官方即時預估淨值與折溢價
   isLive: boolean; // 本次更新週期內由上游取得
   source: string;
-  asOf: string; // 報價時間 (ISO, 若上游未提供則為抓取時間)
+  asOf: string | null; // 上游揭示的報價時間（ISO）；上游未提供或無效時為 null（不以抓取時間代替）
+  timeSource: 'exchange' | 'none'; // asOf 是否來自上游
+  priceBasis: 'trade' | 'reference'; // trade＝最新成交價；reference＝尚無成交，以前次／開盤／昨收暫代
+  fetchedAt: string; // 本服務向上游抓取的時間（只供顯示）
 }
 
 /** 證交所「ETF 即時預估淨值與折溢價」揭示資料（官方 iNAV，不是自行估算） */
@@ -104,10 +109,6 @@ async function inBatches<T, R>(items: T[], size: number, fn: (x: T) => Promise<R
 }
 
 // ---------- 第 1 層：TWSE ----------
-function twseAsOf(d?: string, t?: string): string | null {
-  if (!d || !t || d.length !== 8) return null;
-  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${t}+08:00`;
-}
 
 async function fetchTwse(symbols: string[]) {
   const channels = symbols.flatMap((s) => [`tse_${s}.tw`, `otc_${s}.tw`]);
@@ -123,7 +124,7 @@ async function fetchTwse(symbols: string[]) {
   for (const item of (data?.msgArray ?? []) as any[]) {
     const y = num(item.y);
     const z = num(item.z);
-    const asOf = twseAsOf(item.d, item.t) ?? nowIso;
+    const asOf = twseQuoteTime(item.d, item.t, item.tlong); // 沒有就是 null，不用 nowIso 代替
 
     if (item.c === 't00') {
       const price = z ?? y;
@@ -165,7 +166,8 @@ async function fetchTwse(symbols: string[]) {
       low: num(item.l) ?? undefined,
       isLive: true,
       source: 'TWSE',
-      asOf,
+      priceBasis: z !== null ? 'trade' : 'reference',
+      ...timeFields(asOf, nowIso),
     };
   }
   return { quotes, twii };
@@ -227,7 +229,7 @@ async function yahooChart(ySymbol: string) {
     volume: num(meta.regularMarketVolume) ?? 0,
     high: num(meta.regularMarketDayHigh) ?? undefined,
     low: num(meta.regularMarketDayLow) ?? undefined,
-    asOf: meta.regularMarketTime ? new Date(meta.regularMarketTime * 1000).toISOString() : new Date().toISOString(),
+    asOf: yahooQuoteTime(meta.regularMarketTime), // 沒有就是 null，不用抓取時間代替
   };
 }
 
@@ -246,7 +248,8 @@ async function fetchYahooStock(symbol: string): Promise<Quote | null> {
         low: r.low,
         isLive: true,
         source: 'Yahoo',
-        asOf: r.asOf,
+        priceBasis: 'trade',
+        ...timeFields(r.asOf, new Date().toISOString()),
       };
     }
   }

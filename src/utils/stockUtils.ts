@@ -409,11 +409,25 @@ export function makeSkeletonStock(p: { id: string; name: string; shares?: number
 }
 
 /** 把即時報價合併進最新一根日 K（同一天更新，新的一天則新增），並重算指標；不產生任何隨機值 */
-export function applyQuote(s: Stock, q: { price: number; changePercent: number; prevClose: number; volume: number; open?: number; high?: number; low?: number; isLive: boolean; asOf?: string; etf?: EtfLive }): Stock {
+export interface QuoteInput {
+  price: number; changePercent: number; prevClose: number; volume: number; open?: number; high?: number; low?: number;
+  isLive: boolean;
+  asOf?: string | null; // 上游報價時間；沒有就是 null/undefined（不以抓取時間代替）
+  timeSource?: 'exchange' | 'none';
+  priceBasis?: 'trade' | 'reference';
+  fetchedAt?: string;
+  receivedAt?: number;
+  etf?: EtfLive;
+}
+
+export function applyQuote(s: Stock, q: QuoteInput): Stock {
   if (!(q.price > 0)) return { ...s, quoteStatus: s.price > 0 ? 'stale' : 'error' };
+  const asOfMs = q.timeSource === 'exchange' && q.asOf ? Date.parse(q.asOf) : NaN;
+  const hasTime = Number.isFinite(asOfMs);
   let candles = s.candleHistory;
   if (candles.length > 0) {
-    const day = (q.asOf ?? '').slice(0, 10);
+    // 只有「上游揭示的報價時間」能決定是哪一天的 K 棒；時間缺漏時不動日 K
+    const day = hasTime ? new Date(asOfMs + 8 * 3600e3).toISOString().slice(0, 10) : '';
     const last = candles[candles.length - 1];
     candles = candles.slice();
     if (day && day === last.time) {
@@ -437,7 +451,11 @@ export function applyQuote(s: Stock, q: { price: number; changePercent: number; 
     history: candles.map((c) => c.close),
     indicators: candles.length > 0 ? computeIndicators(candles) : s.indicators,
     quoteStatus: q.isLive ? 'live' : 'stale',
-    quoteAsOf: q.asOf,
+    quoteAsOf: hasTime ? (q.asOf as string) : undefined,
+    quoteTimeSource: hasTime ? 'exchange' : 'none',
+    quotePriceBasis: q.priceBasis ?? 'trade',
+    quoteFetchedAt: q.fetchedAt,
+    quoteReceivedAt: q.receivedAt,
   };
   return updateEtfDetails(next, q.etf ?? null);
 }

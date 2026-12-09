@@ -8,7 +8,8 @@ import { dirClass, dirWord, fmtNum, fmtSigned } from '../utils/assess';
 interface Props {
   indices: Record<string, GlobalIndex & { isLive?: boolean }>;
   source: string;
-  quoteAsOf: string | null; // 最新一筆報價時間（ISO）
+  quoteAsOf: string | null; // 最新一筆「上游揭示」的報價時間（ISO）；上游沒給就是 null
+  fetchedAt?: string | null; // 後端抓取時間（只供參考，不代表報價即時）
   liveCount: number;
   totalCount: number;
   syncError: string | null;
@@ -77,6 +78,7 @@ export default function MarketStatusBar(p: Props) {
           <div className="min-w-0">
             <p className="text-slate-500">報價資料截至</p>
             <p className="mt-0.5 font-bold text-slate-900 num">{fmtTime(p.quoteAsOf)}</p>
+            <p className="text-[11px] text-slate-500 num">抓取 {fmtTime(p.fetchedAt ?? null)}</p>
             <button
               type="button"
               onClick={p.onRefresh}

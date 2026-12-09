@@ -101,12 +101,22 @@ const deps = (o: Partial<StocksDeps>): StocksDeps => ({ fetchTwseQuotes: down, f
   assert.deepEqual(offenders, [], 'React 不得走 Express /api/stocks');
   const dataTs = readFileSync('src/services/data.ts', 'utf8');
   assert.match(dataTs, /createMarketClient/);
+  // React 輪詢實際走 processQuoteRound（兩筆合格、連續樣本）；不再以「前一次 render 的 stocks」直接比較
+  const app = code('src/App.tsx');
+  assert.match(app, /processQuoteRound\(/);
+  assert.match(app, /alertTrackerRef\.current\.reset\(/, '日 K 重載需重建基準');
+  assert.match(app, /alertTrackerRef\.current\.breakAll\(/, '分頁隱藏需重建基準');
+  assert.doesNotMatch(app, /prevStocksRef/);
+  // market-data 不再以抓取時間代替報價時間
+  const qs = code('supabase/functions/_shared/quotes.ts');
+  assert.doesNotMatch(qs, /\?\?\s*nowIso/);
+  assert.doesNotMatch(qs, /asOf\s*[:=][^,\n]*new Date\(\)/, 'asOf 不得取自現在時間');
 }
 
 // ---------- C. 過期資料不進排名／警報 ----------
 {
   const now = Date.parse('2026-11-27T03:00:00Z'); // 台北 11:00 盤中
-  const fresh = { price: 100, quoteStatus: 'live' as const, quoteAsOf: new Date(now - 30_000).toISOString() };
+  const fresh = { price: 100, quoteStatus: 'live' as const, quoteAsOf: new Date(now - 30_000).toISOString(), quoteTimeSource: 'exchange' as const, quoteReceivedAt: now - 29_000 };
   assert.equal(quoteFreshness(fresh, now).fresh, true);
   assert.equal(quoteFreshness({ ...fresh, quoteStatus: 'stale' }, now).fresh, false);
   assert.equal(quoteFreshness({ ...fresh, quoteAsOf: new Date(now - 20 * 60_000).toISOString() }, now).fresh, false, '盤中 20 分鐘未更新');
@@ -115,10 +125,12 @@ const deps = (o: Partial<StocksDeps>): StocksDeps => ({ fetchTwseQuotes: down, f
   assert.equal(rankable(quoteFreshness({ ...fresh, quoteStatus: 'stale' }, now), true).ok, false);
   assert.equal(rankable(quoteFreshness(fresh, now), false).ok, false, '資料不足也不排名');
 
-  // 警報：只在新舊兩筆報價都新鮮時才比較
-  assert.equal(shouldEvaluateAlerts({ price: 99 }, fresh, now).ok, true);
-  assert.equal(shouldEvaluateAlerts({ price: 99 }, { ...fresh, quoteStatus: 'stale' }, now).ok, false);
-  assert.equal(shouldEvaluateAlerts({ price: 0 }, fresh, now).ok, false);
+  // 警報：新舊兩筆都合格、時間嚴格向前才比較（完整案例見 tests/quote-time.test.ts）
+  const prevOk = { ...fresh, price: 99, quoteAsOf: new Date(now - 40_000).toISOString(), quoteReceivedAt: now - 39_000 };
+  assert.equal(shouldEvaluateAlerts(prevOk, fresh, now).ok, true);
+  assert.equal(shouldEvaluateAlerts({ price: 99 }, fresh, now).ok, false, '前一筆沒有合格資訊不得比較');
+  assert.equal(shouldEvaluateAlerts(prevOk, { ...fresh, quoteStatus: 'stale' }, now).ok, false);
+  assert.equal(shouldEvaluateAlerts({ ...prevOk, price: 0 }, fresh, now).ok, false);
 
   // 報告：報價過期的標的不進排名，並列出原因
   const st = { ...makeSkeletonStock({ id: '9999', name: '過期股' }), price: 50, prevClose: 50, quoteStatus: 'stale' as const };

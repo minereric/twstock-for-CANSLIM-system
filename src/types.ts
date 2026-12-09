@@ -94,7 +94,11 @@ export interface Stock {
   isObserved?: boolean;
   isHolding?: boolean; // 是否在「庫存明細」(holdings 資料表有此列；股數 0 也算，除非按「移除」)
   quoteStatus?: 'loading' | 'live' | 'stale' | 'error';
-  quoteAsOf?: string;
+  quoteAsOf?: string; // 交易所／上游揭示的報價時間（ISO）；上游沒給就留空，絕不以抓取時間代替
+  quoteTimeSource?: 'exchange' | 'none'; // exchange＝時間來自上游行情；none＝上游未提供或無效
+  quotePriceBasis?: 'trade' | 'reference'; // trade＝成交價；reference＝尚無成交，以開盤／昨收等參考價暫代
+  quoteFetchedAt?: string; // 後端向上游抓取的時間（ISO），只供顯示，不參與新鮮度判斷
+  quoteReceivedAt?: number; // 前端收到這筆報價的時間（ms），作為該筆樣本當時是否合格的判斷基準
 }
 
 export type IndicatorType = 

@@ -9,7 +9,10 @@ import type { RiskTagKind } from './utils/riskEngine';
 import { fetchQuotes, fetchHistory, fetchInfo, loadPortfolio, saveWatch, removeWatch, saveHoldings, removeHolding, loadOfficial, loadSyncStatus, setUserTag, deleteUserTag, fetchTradingCalendar } from './services/data';
 import { setOfficialData, setMarketCandles, setTradingCalendar, getTradingCalendar } from './utils/officialStore';
 import type { TradingCalendar } from './utils/tradingCalendar';
-import { shouldEvaluateAlerts } from './utils/alertGate';
+import { createAlertTracker } from './utils/alertBaseline';
+import { applyRoundQuote, processQuoteRound } from './utils/alertRound';
+import { getIndicatorValue } from './utils/alertRules';
+import { MAX_FUTURE_SKEW_MS } from './utils/freshness';
 import { isPreviewMode } from './services/mode';
 import MarketStatusBar from './components/MarketStatusBar';
 import AlertDigest from './components/AlertDigest';
@@ -150,7 +153,9 @@ export default function App() {
   const rulesRef = useRef<AlertRule[]>([]);
   rulesRef.current = rules;
   const syncInFlight = useRef(false);
-  const prevStocksRef = useRef<Stock[]>([]);
+  // 警報比較基準：每檔只保留「上一輪的合格樣本」，斷線、漏回、逆序、重複都會重建，避免假穿越
+  const alertTrackerRef = useRef(createAlertTracker());
+  const [quoteFetchedAt, setQuoteFetchedAt] = useState<string | null>(null);
 
   const notify = (message: string, type: 'buy' | 'sell' | 'neutral' = 'neutral') =>
     setToast({ id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, message, type });
@@ -164,10 +169,16 @@ export default function App() {
     setIsSyncing(true);
     try {
       const r = await fetchQuotes(ids);
+      const now = Date.now();
       setSyncSource(r.source || 'TWSE');
-      const times = Object.values(r.quotes).map(q => q.asOf).filter((x): x is string => !!x).sort();
+      // 報價時間（上游揭示）與抓取時間分開：只取有上游時間、且不在未來的最大值
+      const times = Object.values(r.quotes)
+        .filter(q => q.timeSource === 'exchange' && q.asOf && Date.parse(q.asOf) - now <= MAX_FUTURE_SKEW_MS)
+        .map(q => q.asOf as string)
+        .sort((a, b) => Date.parse(a) - Date.parse(b));
       setQuoteAsOf(times.length ? times[times.length - 1] : null);
-      setLastSyncTime(new Date().toLocaleTimeString('zh-TW', { hour12: false }));
+      setQuoteFetchedAt(r.fetchedAt || null);
+      setLastSyncTime(new Date(now).toLocaleTimeString('zh-TW', { hour12: false }));
       setQuoteMeta({ liveCount: r.liveCount, totalCount: r.totalCount, stale: r.liveCount < r.totalCount });
       setSyncError(null);
 
@@ -177,15 +188,18 @@ export default function App() {
       if (twii && twii.price > 0) {
         setMarket(prev => ({ ...prev, index: twii.price, change: twii.change, changePercent: twii.changePercent }));
       }
-      setStocks(cur => cur.map(s => {
-        const q = r.quotes[s.id];
-        return q ? applyQuote(s, q) : s;
-      }));
+      const round = processQuoteRound({
+        tracker: alertTrackerRef.current, stocks: stocksRef.current, response: r,
+        rules: rulesRef.current, now, calendar: getTradingCalendar(),
+      });
+      setStocks(cur => cur.map(s => applyRoundQuote(s, r, now)));
+      fireTriggers(round.triggered);
     } catch (err) {
       console.error('Failed to sync quotes:', err);
       setSyncError(err instanceof Error ? err.message : '報價更新失敗');
-      // 報價來源斷線：既有報價一律降為「非即時」，不再當成最新價（不進排名、不觸發警報）
-      setStocks(cur => cur.map(s => s.quoteStatus === 'live' ? { ...s, quoteStatus: 'stale' } : s));
+      // 報價來源斷線：既有報價一律降為「非即時」，並清除所有警報比較基準（恢復後重建，不跨斷線比較）
+      processQuoteRound({ tracker: alertTrackerRef.current, stocks: stocksRef.current, response: null, rules: [], now: Date.now() });
+      setStocks(cur => cur.map(s => applyRoundQuote(s, null, Date.now())));
       setQuoteMeta(m => ({ ...m, stale: true }));
     } finally {
       syncInFlight.current = false;
@@ -197,13 +211,15 @@ export default function App() {
   const loadHistoryFor = async (ids: string[]) => {
     if (ids.length === 0) return;
     const { data } = await fetchHistory(ids);
+    // 日 K 重新載入會改變指標基礎：這些代號的警報基準重建，避免把「資料更新」當成穿越
+    alertTrackerRef.current.reset(Object.keys(data));
     if (data['0050']) setMarketCandles(data['0050']);
     setStocks(cur => cur.map(s => {
       const candles = data[s.id];
       if (!candles || candles.length === 0) return s.quoteStatus === 'loading' ? { ...s, quoteStatus: 'error' } : s;
       const base: Stock = { ...s, candleHistory: candles, history: candles.map(c => c.close), indicators: computeIndicators(candles) };
       if (s.price > 0) {
-        return applyQuote(base, { price: s.price, changePercent: s.change, prevClose: s.prevClose, volume: s.volume, isLive: s.quoteStatus === 'live', asOf: s.quoteAsOf });
+        return applyQuote(base, { price: s.price, changePercent: s.change, prevClose: s.prevClose, volume: s.volume, isLive: s.quoteStatus === 'live', asOf: s.quoteAsOf, timeSource: s.quoteTimeSource, priceBasis: s.quotePriceBasis, fetchedAt: s.quoteFetchedAt, receivedAt: s.quoteReceivedAt });
       }
       const last = candles[candles.length - 1];
       const prev = candles.length > 1 ? candles[candles.length - 2].close : last.close;
@@ -340,42 +356,30 @@ export default function App() {
       }, isMarketOpen() ? 10_000 : 300_000);
     };
     schedule();
-    const onVisible = () => { if (!document.hidden) syncStockPrices(); };
+    const onVisible = () => {
+      if (document.hidden) alertTrackerRef.current.breakAll(); // 分頁隱藏期間沒有輪詢：回來後重建基準
+      else syncStockPrices();
+    };
     document.addEventListener('visibilitychange', onVisible);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [bootState]);
 
-  // 價格警示：以「真實報價更新前後」比較觸發（取代舊版模擬跳動時的檢查）
-  useEffect(() => {
-    const prev = prevStocksRef.current;
-    prevStocksRef.current = stocks;
-    if (prev.length === 0) return;
-    const triggered: AlertLog[] = [];
-    stocks.forEach(ns => {
-      const os = prev.find(p => p.id === ns.id);
-      if (!os || os.price <= 0 || ns.price <= 0 || os.price === ns.price) return;
-      // 只有新鮮的即時報價才比較；過期／沿用前次的報價不觸發正式警報
-      if (!shouldEvaluateAlerts(os, ns, Date.now(), getTradingCalendar()).ok) return;
-      rulesRef.current.filter(r => r.stockId === ns.id && r.isActive).forEach(rule => {
-        if (evaluateRule(rule, os, ns)) {
-          triggered.push({
-            id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            stockId: ns.id, stockName: ns.name, indicator: rule.indicator, condition: rule.condition,
-            triggerValue: rule.value, currentValue: Number(getIndicatorValue(ns, rule.indicator).toFixed(2)),
-            timestamp: new Date().toLocaleTimeString('zh-TW', { hour12: false }), isRead: false,
-          });
-        }
-      });
-    });
-    if (triggered.length > 0) {
-      const t = triggered[0];
-      setLogs(l => [...triggered, ...l]);
-      const up = t.condition === 'gt' || t.condition === 'cross_up';
-      if (!PREVIEW) playAlertSound(up ? 'buy' : 'sell'); // 預覽模式不發出音效與瀏覽器通知
-      if (!PREVIEW) triggerBrowserNotification('台灣股市觀察警示', `台股警報: ${t.stockName}(${t.stockId}) 已${up ? '向上突破' : '跌破'}設定值！當前數值: ${t.currentValue}`);
-      notify(`${t.stockName} (${t.stockId}) 觸發指標警示！`, up ? 'buy' : 'sell');
-    }
-  }, [stocks]);
+  // 價格／指標警示：由 syncStockPrices 的 processQuoteRound 判斷（兩筆皆合格、時間嚴格向前、連續樣本）後才通知
+  const fireTriggers = (list: { rule: AlertRule; next: Stock }[]) => {
+    if (list.length === 0) return;
+    const triggered: AlertLog[] = list.map(({ rule, next: ns }) => ({
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      stockId: ns.id, stockName: ns.name, indicator: rule.indicator, condition: rule.condition,
+      triggerValue: rule.value, currentValue: Number(getIndicatorValue(ns, rule.indicator).toFixed(2)),
+      timestamp: new Date().toLocaleTimeString('zh-TW', { hour12: false }), isRead: false,
+    }));
+    const t = triggered[0];
+    setLogs(l => [...triggered, ...l]);
+    const up = t.condition === 'gt' || t.condition === 'cross_up';
+    if (!PREVIEW) playAlertSound(up ? 'buy' : 'sell'); // 預覽模式不發出音效與瀏覽器通知
+    if (!PREVIEW) triggerBrowserNotification('台灣股市觀察警示', `台股警報: ${t.stockName}(${t.stockId}) 已${up ? '向上突破' : '跌破'}設定值！當前數值: ${t.currentValue}`);
+    notify(`${t.stockName} (${t.stockId}) 觸發指標警示！`, up ? 'buy' : 'sell');
+  };
 
   // Clean toast after timeout
   useEffect(() => {
@@ -384,85 +388,6 @@ export default function App() {
       return () => clearTimeout(timer);
     }
   }, [toast]);
-
-  // Helper to evaluate indicators thresholds
-  const evaluateRule = (rule: AlertRule, oldStock: Stock, newStock: Stock): boolean => {
-    const oldValue = getIndicatorValue(oldStock, rule.indicator);
-    const newValue = getIndicatorValue(newStock, rule.indicator);
-
-    switch (rule.condition) {
-      case 'gt':
-        return oldValue <= rule.value && newValue > rule.value;
-      case 'lt':
-        return oldValue >= rule.value && newValue < rule.value;
-      case 'cross_up':
-        // Crossovers evaluate binary indicators or golden cross formulas
-        if (rule.indicator === 'macd_cross') {
-          // DIF crossovers DEM from below
-          const oldDif = oldStock.indicators.macd.dif;
-          const oldDem = oldStock.indicators.macd.dem;
-          const newDif = newStock.indicators.macd.dif;
-          const newDem = newStock.indicators.macd.dem;
-          return oldDif <= oldDem && newDif > newDem;
-        }
-        if (rule.indicator === 'kd_cross') {
-          // K crossovers D from below
-          const oldK = oldStock.indicators.kd.k;
-          const oldD = oldStock.indicators.kd.d;
-          const newK = newStock.indicators.kd.k;
-          const newD = newStock.indicators.kd.d;
-          return oldK <= oldD && newK > newD;
-        }
-        if (rule.indicator === 'ma_cross') {
-          // 5MA crossovers 20MA from below
-          const old5 = oldStock.indicators.ma.ma5;
-          const old20 = oldStock.indicators.ma.ma20;
-          const new5 = newStock.indicators.ma.ma5;
-          const new20 = newStock.indicators.ma.ma20;
-          return old5 <= old20 && new5 > new20;
-        }
-        return false;
-
-      case 'cross_down':
-        if (rule.indicator === 'macd_cross') {
-          // DIF crosses below DEM
-          const oldDif = oldStock.indicators.macd.dif;
-          const oldDem = oldStock.indicators.macd.dem;
-          const newDif = newStock.indicators.macd.dif;
-          const newDem = newStock.indicators.macd.dem;
-          return oldDif >= oldDem && newDif < newDem;
-        }
-        if (rule.indicator === 'kd_cross') {
-          // K crosses below D
-          const oldK = oldStock.indicators.kd.k;
-          const oldD = oldStock.indicators.kd.d;
-          const newK = newStock.indicators.kd.k;
-          const newD = newStock.indicators.kd.d;
-          return oldK >= oldD && newK < newD;
-        }
-        if (rule.indicator === 'ma_cross') {
-          // 5MA crosses below 20MA
-          const old5 = oldStock.indicators.ma.ma5;
-          const old20 = oldStock.indicators.ma.ma20;
-          const new5 = newStock.indicators.ma.ma5;
-          const new20 = newStock.indicators.ma.ma20;
-          return old5 >= old20 && new5 < new20;
-        }
-        return false;
-    }
-  };
-
-  const getIndicatorValue = (stock: Stock, type: IndicatorType): number => {
-    switch (type) {
-      case 'price': return stock.price;
-      case 'change_pct': return stock.change;
-      case 'rsi': return stock.indicators.rsi;
-      case 'kd_k': return stock.indicators.kd.k;
-      case 'kd_d': return stock.indicators.kd.d;
-      case 'macd_hist': return stock.indicators.macd.hist;
-      default: return 0; // crossovers don't have single numeric value
-    }
-  };
 
   // Rule operations
   const handleAddRule = (newRule: Omit<AlertRule, 'id' | 'createdAt'>) => {
@@ -638,7 +563,7 @@ export default function App() {
     if (!info && candles.length === 0 && !(quote && quote.price > 0)) return null;
     let st = makeSkeletonStock({ id, name: info?.name || nameHint || id, ...extra });
     if (candles.length > 0) st = { ...st, candleHistory: candles, history: candles.map(c => c.close), indicators: computeIndicators(candles) };
-    if (quote && quote.price > 0) st = applyQuote(st, quote);
+    if (quote && quote.price > 0) st = applyQuote(st, { ...quote, receivedAt: Date.now() });
     else if (candles.length > 0) {
       const last = candles[candles.length - 1];
       const prev = candles.length > 1 ? candles[candles.length - 2].close : last.close;
@@ -911,6 +836,7 @@ export default function App() {
               indices={globalIndices}
               source={syncSource}
               quoteAsOf={quoteAsOf}
+              fetchedAt={quoteFetchedAt}
               liveCount={quoteMeta.liveCount}
               totalCount={quoteMeta.totalCount}
               syncError={syncError}

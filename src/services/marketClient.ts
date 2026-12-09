@@ -13,7 +13,39 @@ export interface EtfIndicator {
 export interface LiveQuote {
   symbol: string; price: number; change: number; changePercent: number; prevClose: number;
   volume: number; open?: number; high?: number; low?: number;
-  isLive: boolean; source: string; asOf?: string; etf?: EtfIndicator;
+  isLive: boolean; source: string;
+  /** 上游揭示的報價時間；上游沒給或格式無效時為 null（不以抓取時間代替） */
+  asOf: string | null;
+  /** exchange＝asOf 來自上游；none＝無可用報價時間 */
+  timeSource: 'exchange' | 'none';
+  /** trade＝成交價；reference＝尚無成交（開盤／昨收等參考價） */
+  priceBasis: 'trade' | 'reference';
+  /** 後端抓取時間（只供顯示） */
+  fetchedAt?: string;
+  etf?: EtfIndicator;
+}
+
+/**
+ * 正規化 market-data 回傳的單筆報價：
+ *   - 只有後端明確標示 timeSource='exchange' 且時間可解析，asOf 才保留；
+ *     舊版函式（未標示來源、可能以抓取時間代替）一律視為「無報價時間」→ 前端降級，不當成即時。
+ *   - priceBasis 缺漏時視為成交價（舊版函式本就會被 timeSource 擋下）。
+ */
+export function normalizeLiveQuote(raw: any, fetchedAt?: string): LiveQuote | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const price = Number(raw.price);
+  if (!(price > 0)) return null;
+  const t = typeof raw.asOf === 'string' ? Date.parse(raw.asOf) : NaN;
+  const exchange = raw.timeSource === 'exchange' && Number.isFinite(t);
+  return {
+    ...raw,
+    price,
+    isLive: raw.isLive === true,
+    asOf: exchange ? raw.asOf : null,
+    timeSource: exchange ? 'exchange' : 'none',
+    priceBasis: raw.priceBasis === 'reference' ? 'reference' : 'trade',
+    fetchedAt: typeof raw.fetchedAt === 'string' ? raw.fetchedAt : fetchedAt,
+  } as LiveQuote;
 }
 export interface IndexQuote {
   symbol: string; name: string; price: number; change: number; changePercent: number; prevClose: number; volume: number; isLive: boolean;
@@ -44,7 +76,13 @@ export function createMarketClient(opts: { baseUrl: string; fetcher: Fetcher }) 
       chunks.map(async (c) => {
         const res = await get(fn(`type=quotes&symbols=${encodeURIComponent(c.join(','))}`));
         if (!res.ok) throw new Error(`報價服務回應 ${res.status}`);
-        return (await res.json()) as QuotesResponse & { success: boolean };
+        const j = (await res.json()) as QuotesResponse & { success: boolean };
+        const quotes: Record<string, LiveQuote> = {};
+        for (const [k, v] of Object.entries(j.quotes ?? {})) {
+          const nq = normalizeLiveQuote(v, j.fetchedAt);
+          if (nq) quotes[k] = nq;
+        }
+        return { ...j, quotes };
       }),
     );
     return parts.reduce((acc, p) => ({

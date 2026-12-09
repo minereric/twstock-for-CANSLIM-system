@@ -118,7 +118,7 @@ export async function fetchQuotes(symbols: string[]): Promise<QuotesResponse> {
     quotes[id] = {
       symbol: id, price: last.close, change: r2(last.close - prev.close), changePercent: r2(((last.close - prev.close) / prev.close) * 100),
       prevClose: prev.close, volume: last.volume, open: last.open, high: last.high, low: last.low,
-      isLive: !stale, source: stale ? '合成（沿用前次）' : '合成資料', asOf,
+      isLive: !stale, source: stale ? '合成（沿用前次）' : '合成資料', asOf, timeSource: 'exchange', priceBasis: 'trade', fetchedAt: new Date(now).toISOString(),
       etf: spec.etf ? { kind: 'standard', nav: r2(last.close * 0.998), prevNav: r2(prev.close * 0.998), navChange: r2((last.close - prev.close) * 0.998), navChangePercent: r2(((last.close - prev.close) / prev.close) * 100), navSpread: r2(last.close * 0.002), discountPremium: 0.2, date: taipeiDate(now), time: '13:30:00' } : undefined,
     };
   }
