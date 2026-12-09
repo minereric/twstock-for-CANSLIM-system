@@ -7,18 +7,19 @@
  *  N 創新高/新產品  → 股價距 52 週高點的幅度（日 K ≥120 根）
  *  S 供需          → 近 50 日「上漲日成交量 ÷ 下跌日成交量」（U/D Volume Ratio）
  *  L 領導股        → 近 3/6/9/12 月加權報酬 相對大盤代理（0050）的超額報酬
- *  I 法人認同      → 近 10 日外資＋投信買賣超 ÷ 平均成交量，並參考千張大戶週變化
+ *  I 法人認同      → 最近 10 個「正式交易日」外資＋投信買賣超 ÷ 平均成交量，並參考千張大戶週變化。
+ *                    只有 10 日完整、每天唯一、外資及投信皆非空、來源／市場口徑可信且未過期才計分（見 instWindow.ts）；
+ *                    其餘情況 I = null，部分資料只放在 notes / instCheck 供展示。
  *  M 大盤方向      → 0050 與 50 日、200 日（不足則 120 日）均線的位置與斜率
  */
 import type { Candle } from '../types';
 import type { ChipRow, Fundamental, InstRow } from './riskEngine';
 import { isEtfId } from './riskEngine';
-import { pickTradingWindow } from './tradingWindow';
+import { evaluateInstWindow, type InstWindowResult } from './instWindow';
+import type { TradingCalendar } from './tradingCalendar';
 
-/** 近 10 個交易日內至少要有幾日法人資料，I 才計分（少於此數寧可回報資料不足） */
-export const MIN_INST_DAYS = 6;
-/** 法人資料最新日落後日 K 超過幾個交易日，就視為過期、不計分 */
-export const MAX_INST_LAG_DAYS = 3;
+/** 法人 I 需要的正式交易日數（必須全數到齊才計分） */
+export const INST_WINDOW_DAYS = 10;
 
 export interface CanSlimResult {
   c: number | null; a: number | null; n: number | null; s: number | null; l: number | null; i: number | null; m: number | null;
@@ -28,6 +29,7 @@ export interface CanSlimResult {
   leaderStatus: 'LEADER' | 'LAGGARD' | 'EMERGING';
   rs5d: number | null; rs20d: number | null; rs60d: number | null; // 相對大盤的強弱分數 1~99
   notes: Partial<Record<'c' | 'a' | 'n' | 's' | 'l' | 'i' | 'm', string>>;
+  instCheck: InstWindowResult; // 法人資料檢核結果（狀態、原因、缺日、重複…）
 }
 
 /** 分段線性插值，超出範圍時夾在端點 */
@@ -89,6 +91,9 @@ export function computeCanSlim(args: {
   inst?: InstRow[];
   chip?: ChipRow[];
   marketCandles?: Candle[];
+  calendar?: TradingCalendar | null; // 官方交易日曆；未提供 → I 不評分
+  market?: string | null; // 市場別；未提供時取 fundamental.market
+  now?: number; // 評估時間（epoch ms），預設 Date.now()
   modelHint?: unknown;
 }): CanSlimResult {
   const { stockId, candles } = args;
@@ -152,29 +157,37 @@ export function computeCanSlim(args: {
   };
   rs5 = rel(5); rs20 = rel(20); rs60 = rel(60);
 
-  // I
+  // I：只有完整且可驗證的 10 個正式交易日才評分
   let i: number | null = null;
-  const win = pickTradingWindow(args.inst ?? [], (r) => r.trade_date, candles, 10);
-  const inst = win.rows;
-  if (!etf && inst.length >= MIN_INST_DAYS && win.lag <= MAX_INST_LAG_DAYS && candles.length >= 10) {
-    const net = inst.reduce((acc, r) => acc + (num(r.foreign_net) ?? 0) + (num(r.trust_net) ?? 0), 0);
+  const instCheck = evaluateInstWindow({
+    rows: args.inst ?? [], calendar: args.calendar, market: args.market ?? args.fundamental?.market ?? null,
+    now: args.now ?? Date.now(), n: INST_WINDOW_DAYS, isEtf: etf,
+  });
+  const sheets = (x: number) => `${x >= 0 ? '+' : ''}${Math.round(x / 1000).toLocaleString()}`;
+  if (instCheck.ok && candles.length >= 10) {
+    const net = instCheck.foreignSum! + instCheck.trustSum!; // 0 是真實的 0，照常計入
     const avgVol = candles.slice(-10).reduce((acc, x) => acc + x.volume, 0) / 10;
     if (avgVol > 0) {
-      const ratio = net / (avgVol * inst.length);
+      const ratio = net / (avgVol * INST_WINDOW_DAYS);
       let sc = interp(ratio, [[-0.05, 15], [0, 50], [0.05, 85]]);
       const chip = [...(args.chip ?? [])].sort((x, y) => x.data_date.localeCompare(y.data_date));
       let chipTxt = '';
       if (chip.length >= 2) {
-        const d = (num(chip[chip.length - 1].big_holder_pct) ?? 0) - (num(chip[chip.length - 2].big_holder_pct) ?? 0);
-        sc += d > 0.3 ? 8 : d < -0.3 ? -8 : 0;
-        chipTxt = `；千張大戶週變化 ${d >= 0 ? '+' : ''}${d.toFixed(2)} 點`;
+        const last = num(chip[chip.length - 1].big_holder_pct), prev = num(chip[chip.length - 2].big_holder_pct);
+        if (last !== null && prev !== null) {
+          const d = last - prev;
+          sc += d > 0.3 ? 8 : d < -0.3 ? -8 : 0;
+          chipTxt = `；千張大戶週變化 ${d >= 0 ? '+' : ''}${d.toFixed(2)} 點`;
+        }
       }
       i = r0(Math.max(0, Math.min(100, sc)));
-      const gapTxt = win.missing.length ? `；近${win.expected}個交易日缺 ${win.missing.length} 日` : '';
-      const lagTxt = win.lag > 0 ? `；法人資料落後 ${win.lag} 個交易日` : '';
-      notes.i = `近${inst.length}個交易日外資+投信 ${Math.round(net / 1000).toLocaleString()} 張（占均量 ${(ratio * 100).toFixed(1)}%）${chipTxt}${gapTxt}${lagTxt}`;
-    }
-  } else notes.i = etf ? 'ETF 不適用' : (win.lag > MAX_INST_LAG_DAYS ? `三大法人資料過期（落後 ${win.lag} 個交易日）` : `三大法人資料不足（近${win.expected || 10}個交易日僅 ${inst.length} 日，需 ≥${MIN_INST_DAYS}）`);
+      notes.i = `近${INST_WINDOW_DAYS}個交易日外資 ${sheets(instCheck.foreignSum!)} 張、投信 ${sheets(instCheck.trustSum!)} 張（合計占均量 ${(ratio * 100).toFixed(1)}%）${chipTxt}`;
+    } else notes.i = '日K成交量為 0，無法換算法人占比';
+  } else if (instCheck.ok) {
+    notes.i = '法人資料完整，但日K不足10根，無法換算占比';
+  } else if (instCheck.status === 'partial') {
+    notes.i = `${instCheck.reason}：外資 ${sheets(instCheck.foreignSum!)} 張、投信 ${sheets(instCheck.trustSum!)} 張（不計分）`;
+  } else notes.i = instCheck.reason;
 
   // M
   const mk = marketScore(args.marketCandles ?? []);
@@ -187,5 +200,5 @@ export function computeCanSlim(args: {
   const total = w > 0 ? r0(sum / w) : 0;
   const leaderStatus: CanSlimResult['leaderStatus'] = l === null ? 'EMERGING' : l >= 75 ? 'LEADER' : l < 45 ? 'LAGGARD' : 'EMERGING';
   const reliable = coverage >= (etf ? 3 : 5);
-  return { c, a, n, s, l, i, m, total, coverage, reliable, leaderStatus, rs5d: rs5, rs20d: rs20, rs60d: rs60, notes };
+  return { c, a, n, s, l, i, m, total, coverage, reliable, leaderStatus, rs5d: rs5, rs20d: rs20, rs60d: rs60, notes, instCheck };
 }

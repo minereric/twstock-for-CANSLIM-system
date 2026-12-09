@@ -232,6 +232,10 @@ export interface CanSlimDetails {
   rs20d: number | null;
   rs60d: number | null;
   modelType: ValuationModelType;
+  instStatus?: string; // 法人資料檢核狀態（complete / partial / stale …）
+  instReason?: string;
+  rankable?: boolean; // 報價新鮮且資料足夠，才可進排名
+  rankBlockReason?: string | null;
 }
 
 export interface ChipStatus {

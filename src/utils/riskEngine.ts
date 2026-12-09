@@ -9,13 +9,15 @@
  *  6 籌碼：大戶出脫              → 集保千張大戶週變化 + 三大法人近 5 日合計賣超
  */
 import type { Candle } from '../types';
-import { pickTradingWindow } from './tradingWindow';
+import { evaluateInstWindow, type InstWindowResult } from './instWindow';
+import type { TradingCalendar } from './tradingCalendar';
 
 export type RiskLevel = 'high' | 'medium' | 'low' | 'ok' | 'nodata';
 
 export interface Fundamental {
   stock_id: string;
   name?: string | null;
+  market?: string | null; // 'TWSE'（上市）| 'TPEx'（上櫃）；決定法人資料口徑
   industry?: string | null;
   insider_hold_pct?: number | string | null;
   revenue_yoy?: number | string | null;
@@ -39,6 +41,8 @@ export interface InstRow {
   foreign_net: number | string | null;
   trust_net: number | string | null;
   dealer_net: number | string | null;
+  source?: string | null; // 例如 'TWSE_T86'；未標記者視為來源無法確認
+  fetched_at?: string | null;
 }
 export type RiskTagKind = 'china_expansion' | 'demographic';
 export interface RiskTag {
@@ -68,6 +72,10 @@ export const DEFAULT_RISK_SETTINGS: RiskSettings = {
   bigHolderDropPct: 0.5,
 };
 
+/** 警報可信度：confirmed 已確認（可觸發正式警報）／pending 待核對（只展示）／nodata 資料不足 */
+export type Confirmation = 'confirmed' | 'pending' | 'nodata';
+export const CONFIRMATION_LABEL: Record<Confirmation, string> = { confirmed: '已確認', pending: '待核對', nodata: '資料不足' };
+
 export interface RiskAlert {
   key: 'china_expansion' | 'ma_trend' | 'insider_low' | 'demand' | 'chase' | 'big_holder';
   title: string;
@@ -75,6 +83,8 @@ export interface RiskAlert {
   summary: string;
   detail?: string;
   source: string;
+  confirmation: Confirmation;
+  reason?: string; // 待核對／資料不足的原因
 }
 
 const n = (v: unknown): number | null => {
@@ -115,6 +125,11 @@ export interface RiskInput {
   inst?: InstRow[]; // 該股近期三大法人
   tags?: RiskTag[]; // 該股的標籤（已合併預設與使用者設定）
   settings?: Partial<RiskSettings>;
+  calendar?: TradingCalendar | null; // 官方交易日曆（法人檢核用）
+  market?: string | null; // 市場別；未提供時取 fundamental.market
+  now?: number;
+  /** 報價／日 K 不是最新時的原因（例如「報價非即時」）；有值時價格類警報只能是待核對 */
+  priceStaleReason?: string | null;
 }
 
 /** 合併系統預設與使用者標籤：使用者同 (stock, tag) 的設定優先（可 enabled=false 關閉預設）。 */
@@ -125,11 +140,13 @@ export function mergeTags(all: RiskTag[]): RiskTag[] {
   return [...m.values()].filter((t) => t.enabled);
 }
 
-export function computeRisks(input: RiskInput): RiskAlert[] {
+type RawAlert = Omit<RiskAlert, 'confirmation'> & { confirmation?: Confirmation };
+
+function computeRawRisks(input: RiskInput): RawAlert[] {
   const s = { ...DEFAULT_RISK_SETTINGS, ...(input.settings ?? {}) };
   const closes = input.candles.map((c) => c.close);
   const etf = isEtfId(input.stockId);
-  const out: RiskAlert[] = [];
+  const out: RawAlert[] = [];
   const tags = input.tags ?? [];
 
   // ① 大陸擴廠競爭
@@ -210,52 +227,75 @@ export function computeRisks(input: RiskInput): RiskAlert[] {
     });
   }
 
-  // ⑥ 大戶出脫
+  // ⑥ 大戶出脫：法人部分只採用「最近 5 個正式交易日完整且可驗證」的資料；否則只展示、不計入警報
   if (etf) {
     out.push({ key: 'big_holder', title: '大戶／法人籌碼', level: 'ok', summary: 'ETF 不適用（申贖機制使籌碼意義不同）', source: '集保 TDCC／TWSE' });
   } else {
     const chip = [...(input.chip ?? [])].sort((a, b) => a.data_date.localeCompare(b.data_date));
-    const win5 = pickTradingWindow(input.inst ?? [], (r) => r.trade_date, input.candles, 5);
-    const inst = win5.rows;
+    const ic: InstWindowResult = evaluateInstWindow({
+      rows: input.inst ?? [], calendar: input.calendar, market: input.market ?? input.fundamental?.market ?? null,
+      now: input.now ?? Date.now(), n: 5,
+    });
     const notes: string[] = [];
     let hits = 0;
     let have = false;
+    let chipOk = false;
     if (chip.length >= 2) {
-      have = true;
       const last = n(chip[chip.length - 1].big_holder_pct), prev = n(chip[chip.length - 2].big_holder_pct);
       if (last !== null && prev !== null) {
+        have = true; chipOk = true;
         const d = last - prev;
         notes.push(`千張大戶 ${last}%（較上週 ${d >= 0 ? '+' : ''}${d.toFixed(2)} 點）`);
         if (d <= -s.bigHolderDropPct) hits++;
       }
     } else if (chip.length === 1) {
-      notes.push(`千張大戶 ${n(chip[0].big_holder_pct)}%（週變化需累積 2 週資料）`);
+      notes.push(`千張大戶 ${n(chip[0].big_holder_pct) ?? '—'}%（週變化需累積 2 週資料）`);
     }
-    if (inst.length >= 3) {
+    const sheets = (x: number) => `${x >= 0 ? '+' : ''}${Math.round(x / 1000).toLocaleString()}`;
+    if (ic.ok) {
       have = true;
-      const fi = inst.reduce((a, r) => a + (n(r.foreign_net) ?? 0), 0);
-      const tr = inst.reduce((a, r) => a + (n(r.trust_net) ?? 0), 0);
-      const sheets = (x: number) => Math.round(x / 1000).toLocaleString();
-      notes.push(`近${inst.length}個交易日 外資 ${sheets(fi)} 張、投信 ${sheets(tr)} 張${win5.missing.length ? `（缺 ${win5.missing.length} 日）` : ''}`);
+      const fi = ic.foreignSum!, tr = ic.trustSum!;
+      notes.push(`近5個交易日 外資 ${sheets(fi)} 張、投信 ${sheets(tr)} 張`);
       if (fi + tr < 0 && fi < 0) hits++;
-    }
-    if (!have && chip.length === 0 && inst.length === 0) {
-      out.push({ key: 'big_holder', title: '大戶／法人籌碼', level: 'nodata', summary: '尚無集保或三大法人資料', source: '集保 TDCC／TWSE T86' });
+    } else if (ic.status === 'partial') {
+      notes.push(`法人（待核對）：${ic.reason}；已取得部分 外資 ${sheets(ic.foreignSum!)} 張、投信 ${sheets(ic.trustSum!)} 張`);
     } else {
-      const level: RiskLevel = hits >= 2 ? 'high' : hits === 1 ? 'medium' : have ? 'ok' : 'nodata';
+      notes.push(`法人：${ic.reason}`);
+    }
+    const reason = ic.ok ? undefined : ic.reason;
+    if (!have) {
+      out.push({ key: 'big_holder', title: '大戶／法人籌碼', level: 'nodata', summary: chip.length || (input.inst ?? []).length ? '籌碼資料不足以判斷' : '尚無集保或三大法人資料', detail: notes.join('｜') || undefined, source: '集保 TDCC／TWSE T86', confirmation: 'nodata', reason });
+    } else {
+      const level: RiskLevel = hits >= 2 ? 'high' : hits === 1 ? 'medium' : 'ok';
       out.push({
         key: 'big_holder', title: '大戶／法人籌碼', level,
-        summary: level === 'high' ? '大戶減碼且法人同步賣超' : level === 'medium' ? '出現單一籌碼轉弱訊號' : level === 'ok' ? '未見大戶出脫' : '資料累積中',
+        summary: level === 'high' ? '大戶減碼且法人同步賣超' : level === 'medium' ? '出現單一籌碼轉弱訊號' : '未見大戶出脫',
         detail: notes.join('｜'),
         source: '集保 TDCC（週）／TWSE T86（日）',
+        // 法人或集保其中一項未通過檢核 → 只能待核對，不得當成正式警報
+        confirmation: ic.ok && chipOk ? 'confirmed' : 'pending',
+        reason: ic.ok ? (chipOk ? undefined : '集保週資料不足 2 週') : reason,
       });
     }
   }
   return out;
 }
 
+/** 計算六項風險，並標示每項的可信度（已確認／待核對／資料不足） */
+export function computeRisks(input: RiskInput): RiskAlert[] {
+  const priceKeys = new Set<RiskAlert['key']>(['ma_trend', 'chase']);
+  return computeRawRisks(input).map((a) => {
+    if (a.confirmation) return a as RiskAlert;
+    if (a.level === 'nodata') return { ...a, confirmation: 'nodata', reason: a.summary };
+    if (priceKeys.has(a.key) && input.priceStaleReason) return { ...a, confirmation: 'pending', reason: input.priceStaleReason };
+    return { ...a, confirmation: 'confirmed' };
+  });
+}
+
 export const LEVEL_ORDER: Record<RiskLevel, number> = { high: 3, medium: 2, low: 1, ok: 0, nodata: -1 };
 export function worstLevel(alerts: RiskAlert[]): RiskLevel {
   return alerts.reduce<RiskLevel>((w, a) => (LEVEL_ORDER[a.level] > LEVEL_ORDER[w] ? a.level : w), 'ok');
 }
-export const riskCount = (alerts: RiskAlert[]) => alerts.filter((a) => LEVEL_ORDER[a.level] >= 1).length;
+/** 正式警報數：只計「已確認」且中／高以上（low 以上）的項目；待核對與資料不足不算 */
+export const riskCount = (alerts: RiskAlert[]) => alerts.filter((a) => a.confirmation === 'confirmed' && LEVEL_ORDER[a.level] >= 1).length;
+export const pendingCount = (alerts: RiskAlert[]) => alerts.filter((a) => a.confirmation === 'pending' && LEVEL_ORDER[a.level] >= 1).length;

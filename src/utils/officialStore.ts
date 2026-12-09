@@ -3,6 +3,7 @@
  * 這裡的資料全部來自 Supabase 資料表（官方開放資料同步而來），不含任何模擬值。
  */
 import type { ChipRow, Fundamental, InstRow, RiskTag } from './riskEngine';
+import type { TradingCalendar } from './tradingCalendar';
 
 interface Store {
   fundamentals: Map<string, Fundamental>;
@@ -10,8 +11,9 @@ interface Store {
   inst: Map<string, InstRow[]>;
   tags: RiskTag[];
   marketCandles: { time: string; close: number; volume: number; open: number; high: number; low: number }[]; // 0050 作為大盤代理
+  calendar: TradingCalendar | null; // 官方交易日曆；null = 尚未取得（法人資料一律不評分）
 }
-const store: Store = { fundamentals: new Map(), chip: new Map(), inst: new Map(), tags: [], marketCandles: [] };
+const store: Store = { fundamentals: new Map(), chip: new Map(), inst: new Map(), tags: [], marketCandles: [], calendar: null };
 
 export function setOfficialData(d: { fundamentals?: Fundamental[]; chip?: ChipRow[]; inst?: InstRow[]; tags?: RiskTag[] }) {
   if (d.fundamentals) store.fundamentals = new Map(d.fundamentals.map((f) => [f.stock_id, f]));
@@ -34,3 +36,7 @@ export const getInstRows = (id: string) => store.inst.get(id) ?? [];
 export const getTags = (id: string) => store.tags.filter((t) => t.stock_id === id);
 export const getAllTags = () => store.tags;
 export const getMarketCandles = () => store.marketCandles;
+export function setTradingCalendar(c: TradingCalendar | null) {
+  store.calendar = c;
+}
+export const getTradingCalendar = () => store.calendar;

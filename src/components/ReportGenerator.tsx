@@ -184,7 +184,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
 
   const ownedStocks = enrichedStocks.filter(s => s.shares > 0);
   const top5Leaders = [...enrichedStocks]
-    .filter(s => s.id !== '00632R')
+    .filter(s => s.id !== '00632R' && s.canSlim.rankable !== false) // 過期／資料不足不進排名
     .sort((a, b) => b.canSlim.totalScore - a.canSlim.totalScore)
     .slice(0, 5);
 

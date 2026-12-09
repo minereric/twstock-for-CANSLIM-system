@@ -1,0 +1,33 @@
+# Pull request 檢查：只讀權限、不使用任何金鑰、不部署。
+# 測試全部使用合成資料，不連外部網路、不碰 Supabase。
+name: PR checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+      - run: npx tsc --noEmit
+      # 正式建置（不帶 VITE_DATA_MODE，預設不啟用合成樣本；也不帶 Supabase 變數）
+      - run: npm run build

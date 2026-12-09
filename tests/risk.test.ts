@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { computeRisks, mergeTags, worstLevel, rsi14 } from '../src/utils/riskEngine';
 import { computeCanSlim, interp } from '../src/utils/canslim';
 import type { Candle } from '../src/types';
+import { tradingDaysEndingAt, type TradingCalendar } from '../src/utils/tradingCalendar';
+
+// 測試用合成官方日曆（2026 全年、無國定假日）
+const CAL: TradingCalendar = { holidays: new Set(), from: '2026-01-01', to: '2026-12-31', source: 'test', verified: true };
 
 const mk = (closes: number[], vol = 1000): Candle[] =>
   closes.map((c, i) => ({ time: `2026-01-${String(i + 1).padStart(2, '0')}`, open: c, high: c * 1.01, low: c * 0.99, close: c, volume: vol }));
@@ -49,10 +53,15 @@ const chip = [
   { stock_id: '3481', data_date: '2026-10-23', big_holder_pct: 33 },
   { stock_id: '3481', data_date: '2026-10-30', big_holder_pct: 32 },
 ];
-const inst = Array.from({ length: 5 }, (_, i) => ({ stock_id: '3481', trade_date: `2026-11-0${i + 1}`, foreign_net: -2_000_000, trust_net: -100_000, dealer_net: 0 }));
-assert.equal(computeRisks({ stockId: '3481', candles: [], chip, inst }).find((a) => a.key === 'big_holder')!.level, 'high');
-assert.equal(computeRisks({ stockId: '3481', candles: [], chip: [chip[0]], inst: [] }).find((a) => a.key === 'big_holder')!.level, 'nodata'); // 單週：不亂判
-assert.equal(worstLevel(computeRisks({ stockId: '3481', candles: [], chip, inst })), 'high');
+const ctx = { calendar: CAL, market: 'TWSE', now: Date.parse('2026-11-06T12:00:00Z') }; // 台北 11/06（週五）20:00
+const inst = tradingDaysEndingAt(CAL, '2026-11-06', 5)!.map((d) => ({ stock_id: '3481', trade_date: d, foreign_net: -2_000_000, trust_net: -100_000, dealer_net: 0, source: 'TWSE_T86' }));
+assert.equal(computeRisks({ stockId: '3481', candles: [], chip, inst, ...ctx }).find((a) => a.key === 'big_holder')!.level, 'high');
+assert.equal(computeRisks({ stockId: '3481', candles: [], chip: [chip[0]], inst: [], ...ctx }).find((a) => a.key === 'big_holder')!.level, 'nodata'); // 單週：不亂判
+assert.equal(worstLevel(computeRisks({ stockId: '3481', candles: [], chip, inst, ...ctx })), 'high');
+// 沒有官方日曆 → 法人不得計入，只剩集保一項，且標為待核對
+const noCal = computeRisks({ stockId: '3481', candles: [], chip, inst }).find((a) => a.key === 'big_holder')!;
+assert.equal(noCal.level, 'medium');
+assert.equal(noCal.confirmation, 'pending');
 
 // CAN SLIM
 assert.equal(interp(25, [[0, 45], [25, 80], [50, 100]]), 80);
@@ -69,8 +78,10 @@ const mktC = dated(mk(ramp(100, 120, 260)));
 const cs = computeCanSlim({
   stockId: '2330', candles: stockC, marketCandles: mktC,
   fundamental: { stock_id: '2330', revenue_yoy: 54.6, revenue_month: '11509' },
-  inst: stockC.slice(-10).map((c) => ({ stock_id: '2330', trade_date: c.time, foreign_net: 500, trust_net: 100, dealer_net: 0 })),
+  inst: stockC.slice(-10).map((c) => ({ stock_id: '2330', trade_date: c.time, foreign_net: 500, trust_net: 100, dealer_net: 0, source: 'TWSE_T86' })),
+  calendar: CAL, market: 'TWSE', now: Date.parse('2026-10-30T12:00:00Z'),
 });
+assert.equal(cs.instCheck.status, 'complete', cs.instCheck.reason);
 assert.equal(cs.c, 100);
 assert.equal(cs.a, null);
 assert.ok(cs.n! >= 95, `N=${cs.n}`);
