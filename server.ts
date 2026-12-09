@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
+import { buildStocksResponse } from './server/stocksApi';
 
 dotenv.config();
 
@@ -290,16 +291,8 @@ async function fetchTwseEtfIndicators(): Promise<EtfIndicatorItem[]> {
   return cachedEtfIndicators;
 }
 
-// REST endpoint for stocks
+// REST endpoint for stocks（組裝邏輯在 server/stocksApi.ts；所有來源失敗時回傳無資料，不再模擬價格）
 app.get('/api/stocks', async (req, res) => {
-  const now = Date.now();
-  let yahooDataMap: Record<string, any> = {};
-  let fetchedIndices: Record<string, any> = {};
-  let sourceUsed = "Simulated Local Data";
-
-  const indexSymbols = ['^TWII', '^GSPC', '^IXIC', '^SOX', '^DJI'];
-
-  // Support user requested symbols via query parameter e.g. /api/stocks?symbols=2330,2454,00940
   let requestedSymbols: string[] = [];
   if (req.query.symbols) {
     requestedSymbols = String(req.query.symbols)
@@ -307,264 +300,14 @@ app.get('/api/stocks', async (req, res) => {
       .map(s => s.trim().toUpperCase())
       .filter(s => s.length > 0 && /^[A-Z0-9.]+$/.test(s));
   }
-
   const allSymbols = Array.from(new Set([...WATCHED_SYMBOLS, ...requestedSymbols]));
-
-  // Helper parser for TWSE real-time API values
-  const parseVal = (v: any) => {
-    if (v === undefined || v === null || v === '-' || v === '') return null;
-    const num = Number(v);
-    return isNaN(num) ? null : num;
-  };
-
-  // 1. Try fetching Taiwan Stocks and Taiwan Index via TWSE mis API first
-  console.log(`[TWSE API] Fetching live Taiwan quotes for ${allSymbols.length} symbols...`);
-  let twseSuccess = false;
-  try {
-    const twseResults = await fetchTwseQuotes(allSymbols);
-    if (twseResults && twseResults.length > 0) {
-      twseSuccess = true;
-      sourceUsed = "TWSE Real-time API";
-      
-      twseResults.forEach((item: any) => {
-        // Taiwan Index
-        if (item.c === 't00') {
-          const zPrice = parseVal(item.z);
-          const yPrice = parseVal(item.y);
-          const price = zPrice ?? yPrice ?? 0;
-          const prevClose = yPrice ?? price;
-          const change = price - prevClose;
-          const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
-          const rawV = parseVal(item.v);
-          const volume = rawV ? rawV * 1000 : 0;
-
-          fetchedIndices['^TWII'] = {
-            symbol: '^TWII',
-            name: INDEX_NAMES['^TWII'] || '台灣加權指數',
-            price,
-            change,
-            changePercent,
-            prevClose,
-            volume
-          };
-        } else if (item.c) {
-          const cleanSym = item.c;
-          if (allSymbols.includes(cleanSym)) {
-            const zPrice = parseVal(item.z);
-            const oPrice = parseVal(item.o);
-            const yPrice = parseVal(item.y);
-            const rawV = parseVal(item.v);
-
-            // Determine active/latest price
-            const price = zPrice ?? oPrice ?? yPrice;
-            if (price && price > 0) {
-              const prevClose = yPrice ?? price;
-              const change = price - prevClose;
-              const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
-              const volume = rawV ? rawV * 1000 : 0;
-
-              // If we already added from tse, do not overwrite with empty otc or vice versa
-              if (!yahooDataMap[cleanSym] || (yahooDataMap[cleanSym] && volume > yahooDataMap[cleanSym].volume)) {
-                yahooDataMap[cleanSym] = {
-                  symbol: cleanSym,
-                  price,
-                  change,
-                  changePercent,
-                  previousClose: prevClose,
-                  volume,
-                  timestamp: now
-                };
-              }
-            }
-          }
-        }
-      });
-    }
-  } catch (err) {
-    console.error('[TWSE API] Failed to fetch quotes from TWSE:', err);
-  }
-
-  // 2. Fetch US/Global indices and fallback Taiwan quotes from Yahoo Finance
-  console.log(`[Yahoo Finance] Fetching US indices and quotes...`);
-  try {
-    const missingYahooSymbols = allSymbols.filter(sym => !yahooDataMap[sym]);
-    const symbolsToFetchYahoo = [
-      ...missingYahooSymbols.map(sym => `${sym}.TW`),
-      ...missingYahooSymbols.map(sym => `${sym}.TWO`),
-      ...indexSymbols
-    ];
-
-    if (symbolsToFetchYahoo.length > 0) {
-      const yahooResults = await fetchYahooQuotes(symbolsToFetchYahoo);
-      if (yahooResults && yahooResults.length > 0) {
-        if (!twseSuccess) {
-          sourceUsed = "Yahoo Finance API";
-        } else {
-          sourceUsed += " + Yahoo Finance";
-        }
-
-        yahooResults.forEach((item: any) => {
-          const fullSymbol = item.symbol;
-          
-          if (indexSymbols.includes(fullSymbol)) {
-            if (!fetchedIndices[fullSymbol]) {
-              fetchedIndices[fullSymbol] = {
-                symbol: fullSymbol,
-                name: INDEX_NAMES[fullSymbol] || item.shortName || fullSymbol,
-                price: item.regularMarketPrice ?? 0,
-                change: item.regularMarketChange ?? 0,
-                changePercent: item.regularMarketChangePercent ?? 0,
-                prevClose: item.regularMarketPreviousClose ?? 0,
-                volume: item.regularMarketVolume ?? 0
-              };
-            }
-          } else {
-            const cleanSym = fullSymbol.replace('.TWO', '').replace('.TW', '');
-            if (!yahooDataMap[cleanSym] && allSymbols.includes(cleanSym)) {
-              const price = item.regularMarketPrice;
-              if (price && price > 0) {
-                yahooDataMap[cleanSym] = {
-                  symbol: cleanSym,
-                  price: price,
-                  change: item.regularMarketChange ?? 0,
-                  changePercent: item.regularMarketChangePercent ?? 0,
-                  previousClose: item.regularMarketPreviousClose ?? price,
-                  volume: item.regularMarketVolume ?? 0,
-                  timestamp: now
-                };
-              }
-            }
-          }
-        });
-      }
-    }
-  } catch (err) {
-    console.error('[Yahoo Finance] Failed to fetch quotes from Yahoo:', err);
-  }
-
-  // 3. Build final dataset combining fetched data and fallback defaults
-  const outputData: Record<string, any> = {};
-
-  // Fetch real-time TWSE ETF indicators if any ETF is in symbols
-  let twseEtfMap: Record<string, EtfIndicatorItem> = {};
-  try {
-    const etfIndicators = await fetchTwseEtfIndicators();
-    etfIndicators.forEach(item => {
-      twseEtfMap[item.id] = item;
-    });
-  } catch (err) {
-    console.warn('[TWSE ETF] Could not load indicators for /api/stocks:', err);
-  }
-
-  allSymbols.forEach((sym) => {
-    const fetched = yahooDataMap[sym];
-    const defaultData = DEFAULT_PRICES[sym] || { price: 100, name: sym };
-    const etfInfo = twseEtfMap[sym];
-    
-    if (fetched) {
-      outputData[sym] = {
-        price: fetched.price,
-        change: fetched.change,
-        changePercent: fetched.changePercent,
-        prevClose: fetched.previousClose,
-        volume: fetched.volume,
-        isLive: true,
-        etfIndicator: etfInfo ? {
-          nav: etfInfo.nav,
-          discountPremium: etfInfo.discountPremium,
-          navSpread: etfInfo.navSpread,
-          prevNav: etfInfo.prevNav,
-          navChange: etfInfo.navChange,
-          navChangePercent: etfInfo.navChangePercent,
-          time: etfInfo.time
-        } : undefined
-      };
-    } else if (etfInfo && etfInfo.price > 0) {
-      // Direct live TWSE ETF quote
-      const prevClose = etfInfo.prevNav > 0 ? etfInfo.prevNav : etfInfo.price;
-      const change = Number((etfInfo.price - prevClose).toFixed(2));
-      const changePercent = prevClose > 0 ? Number(((change / prevClose) * 100).toFixed(2)) : 0;
-      outputData[sym] = {
-        price: etfInfo.price,
-        change,
-        changePercent,
-        prevClose,
-        volume: 35000,
-        isLive: true,
-        etfIndicator: {
-          nav: etfInfo.nav,
-          discountPremium: etfInfo.discountPremium,
-          navSpread: etfInfo.navSpread,
-          prevNav: etfInfo.prevNav,
-          navChange: etfInfo.navChange,
-          navChangePercent: etfInfo.navChangePercent,
-          time: etfInfo.time
-        }
-      };
-    } else {
-      // Return simulated/fallback data
-      const randomFluctuation = (Math.random() * 0.2 - 0.1); // +/-0.1%
-      const simulatedPrice = Number((defaultData.price * (1 + randomFluctuation / 100)).toFixed(2));
-      const simulatedChangePercent = Number((randomFluctuation).toFixed(2));
-      const simulatedPrevClose = defaultData.price;
-      const simulatedChange = Number((simulatedPrice - simulatedPrevClose).toFixed(2));
-      
-      outputData[sym] = {
-        price: simulatedPrice,
-        change: simulatedChange,
-        changePercent: simulatedChangePercent,
-        prevClose: simulatedPrevClose,
-        volume: Math.round(Math.random() * 50000 + 15000),
-        isLive: false,
-        etfIndicator: etfInfo ? {
-          nav: etfInfo.nav,
-          discountPremium: etfInfo.discountPremium,
-          navSpread: etfInfo.navSpread,
-          prevNav: etfInfo.prevNav,
-          navChange: etfInfo.navChange,
-          navChangePercent: etfInfo.navChangePercent,
-          time: etfInfo.time
-        } : undefined
-      };
-    }
+  const out = await buildStocksResponse(allSymbols, {
+    fetchTwseQuotes,
+    fetchYahooQuotes,
+    fetchEtfIndicators: fetchTwseEtfIndicators,
+    log: (m, e) => console.warn(m, e),
   });
-
-  // Fallback indices if not fetched successfully
-  indexSymbols.forEach((idx) => {
-    if (!fetchedIndices[idx]) {
-      let simulatedPrice = 0;
-      let simulatedChangePercent = 0.2 + (Math.random() * 0.5 - 0.25);
-      
-      if (idx === '^TWII') {
-        simulatedPrice = 22841.5 * (1 + simulatedChangePercent / 100);
-      } else if (idx === '^GSPC') {
-        simulatedPrice = 5430.2 * (1 + simulatedChangePercent / 100);
-      } else if (idx === '^IXIC') {
-        simulatedPrice = 17520.1 * (1 + simulatedChangePercent / 100);
-      } else if (idx === '^SOX') {
-        simulatedPrice = 5210.8 * (1 + simulatedChangePercent / 100);
-      } else if (idx === '^DJI') {
-        simulatedPrice = 39850.4 * (1 + simulatedChangePercent / 100);
-      }
-      
-      fetchedIndices[idx] = {
-        symbol: idx,
-        name: INDEX_NAMES[idx] || idx,
-        price: Number(simulatedPrice.toFixed(2)),
-        change: Number((simulatedPrice * (simulatedChangePercent / 100)).toFixed(2)),
-        changePercent: Number(simulatedChangePercent.toFixed(2)),
-        prevClose: Number((simulatedPrice / (1 + simulatedChangePercent / 100)).toFixed(2)),
-        volume: Math.round(Math.random() * 500000 + 100000)
-      };
-    }
-  });
-
-  res.json({
-    success: true,
-    source: sourceUsed,
-    data: outputData,
-    indices: fetchedIndices
-  });
+  res.status(out.success ? 200 : 503).json(out);
 });
 
 // Endpoint to fetch real-time ETF Net Asset Value (NAV) & Premium/Discount Indicators
@@ -639,8 +382,8 @@ app.get('/api/stock/:symbol/info', async (req, res) => {
         success: true,
         id: cleanSym,
         name: defaultItem.name,
-        price: defaultItem.price,
-        prevClose: defaultItem.price,
+        price: null, // 本機清單只提供名稱；內建價格是舊值，不得當成報價
+        prevClose: null,
         market: cleanSym.startsWith('00') ? 'ETF' : '上市',
         isEtf: cleanSym.startsWith('00'),
         source: 'Local Stock Database'
@@ -665,16 +408,8 @@ app.get('/api/stock/:symbol/info', async (req, res) => {
       });
     }
 
-    return res.json({
-      success: true,
-      id: cleanSym,
-      name: `台股 ${cleanSym}`,
-      price: 100,
-      prevClose: 100,
-      market: cleanSym.startsWith('00') ? 'ETF' : '上市',
-      isEtf: cleanSym.startsWith('00'),
-      source: 'Default'
-    });
+    // 所有來源都查不到：回報無資料，不再以預設價格充數
+    return res.status(404).json({ success: false, id: cleanSym, price: null, source: '無資料' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { Zap, LogIn, AlertTriangle } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { isPreviewMode, PREVIEW_OPTIN_KEY } from '../services/mode';
 import { AUTH_NOTICE_KEY } from '../api/http';
 
 interface AuthContextValue {
@@ -61,6 +62,19 @@ function SetupNotice() {
           <code className="font-mono"> VITE_SUPABASE_URL</code> 與
           <code className="font-mono"> VITE_SUPABASE_ANON_KEY</code> 後重新啟動（參考 <code className="font-mono">.env.example</code>）。
         </div>
+      </div>
+      {/* 只在「未設定 Supabase」時提供；已設定正式金鑰的建置不會出現此按鈕 */}
+      <div className="mt-4 border-t border-slate-200 pt-4 space-y-2">
+        <p className="text-xs text-slate-600 leading-relaxed">
+          只想看畫面？可改用<strong>合成資料預覽</strong>：全部為程式產生的樣本，不連任何資料庫、不送通知、不讀取真實庫存。
+        </p>
+        <button
+          type="button"
+          onClick={() => { try { sessionStorage.setItem(PREVIEW_OPTIN_KEY, '1'); } catch { /* ignore */ } location.reload(); }}
+          className="w-full py-2.5 bg-indigo-600 text-white text-sm font-bold rounded-xl hover:bg-indigo-700 cursor-pointer"
+        >
+          以合成資料預覽
+        </button>
       </div>
     </Shell>
   );
@@ -131,6 +145,14 @@ function LoginForm() {
 }
 
 export default function AuthGate({ children }: { children: React.ReactNode }) {
+  // 預覽模式：不登入、不建立 Supabase 連線，直接以合成資料呈現
+  if (isPreviewMode()) {
+    return <AuthContext.Provider value={{ email: '預覽（合成資料）', signOut: async () => {} }}>{children}</AuthContext.Provider>;
+  }
+  return <LiveAuthGate>{children}</LiveAuthGate>;
+}
+
+function LiveAuthGate({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
 

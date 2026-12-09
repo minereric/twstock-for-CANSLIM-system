@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import PriceTrendChart from './PriceTrendChart';
 import { Sparkles, Edit2, Plus, Check, TrendingUp, TrendingDown, DollarSign, Activity, Info, BarChart2, X } from 'lucide-react';
 import { Stock } from '../types';
 import { motion } from 'motion/react';
@@ -144,15 +144,6 @@ export default function StockDetailSidebar({
 
   const { bulletPoints, signal, signalColor } = generateAnalysisReport();
 
-  // Price chart data (Recharts)
-  const chartData = stock.candleHistory.map(c => ({
-    time: c.time.substring(5), // Short date (e.g., 07-01)
-    close: Number(c.close.toFixed(2)),
-    open: Number(c.open.toFixed(2)),
-    high: Number(c.high.toFixed(2)),
-    low: Number(c.low.toFixed(2)),
-  }));
-
   const isPriceUp = stock.change >= 0;
 
   // Real-time interactive diagnostic text for each indicator tab (NO graph/chart as requested)
@@ -279,7 +270,7 @@ export default function StockDetailSidebar({
             </div>
             <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
               <span className="text-slate-400 block">即時折溢價率</span>
-              <strong className={`font-mono text-xs ${etf.discountPremium >= 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+              <strong className={`font-mono text-xs ${etf.discountPremium >= 0 ? 'text-up' : 'text-down'}`}>
                 {etf.discountPremium >= 0 ? '溢價' : '折價'} {Math.abs(etf.discountPremium).toFixed(2)}%
               </strong>
             </div>
@@ -388,13 +379,14 @@ export default function StockDetailSidebar({
 
         <div className="text-right">
           <p className="text-lg font-black text-slate-950 font-mono tracking-tight">
-            NT$ {stock.price.toFixed(2)}
+            {stock.price > 0 ? `NT$ ${stock.price.toFixed(2)}` : '—'}
           </p>
+          {stock.quoteStatus !== 'live' && <p className="text-[11px] font-bold text-pending">{stock.price > 0 ? '非即時報價' : '無報價'}</p>}
           <div className="flex flex-col items-end gap-0.5">
             <span className={`text-xs font-black font-mono flex items-center justify-end gap-0.5 ${
-              isPriceUp ? 'text-emerald-600' : 'text-rose-600'
+              !(stock.price > 0) ? 'text-slate-400' : stock.change === 0 ? 'text-slate-600' : isPriceUp ? 'text-up' : 'text-down'
             }`}>
-              {isPriceUp ? '▲' : '▼'} {Math.abs(stock.change).toFixed(2)}%
+              {stock.price > 0 ? `${stock.change > 0 ? '▲ 漲 +' : stock.change < 0 ? '▼ 跌 −' : '平 '}${Math.abs(stock.change).toFixed(2)}%` : '—'}
             </span>
             {stock.volume > 0 && (
               <span className="text-[9.5px] text-slate-400 font-mono font-bold">
@@ -405,34 +397,7 @@ export default function StockDetailSidebar({
         </div>
       </div>
 
-      {/* 3-Month Price Trend Chart */}
-      <div className="flex flex-col gap-1">
-        <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-wider font-display flex items-center gap-1">
-          <Activity className="w-3.5 h-3.5 text-indigo-500" />
-          <span>股價走勢圖 (近3個月)</span>
-        </h4>
-        
-        <div className="h-32 w-full mt-1.5">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={chartData} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
-              <defs>
-                <linearGradient id="colorClose" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.25}/>
-                  <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.0}/>
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-              <XAxis dataKey="time" tick={{ fontSize: 8, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-              <YAxis domain={['auto', 'auto']} tick={{ fontSize: 8, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-              <Tooltip
-                contentStyle={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', fontSize: '10px' }}
-                labelClassName="font-bold text-slate-800"
-              />
-              <Area type="monotone" dataKey="close" stroke="#4f46e5" strokeWidth={1.8} fillOpacity={1} fill="url(#colorClose)" name="收盤價" />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
+      <PriceTrendChart candles={stock.dailyCandles} stockName={stock.name} />
 
       {/* K線均線、KD/RSI、MACD 診斷 (不用放圖) - Tabbed text interface */}
       <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-100">
@@ -598,7 +563,7 @@ export default function StockDetailSidebar({
                     const pnl = (stock.price - stock.cost) * stock.shares;
                     const pnlPct = ((stock.price - stock.cost) / stock.cost) * 100;
                     return (
-                      <strong className={`font-mono font-black ${pnl >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      <strong className={`font-mono font-black ${pnl >= 0 ? 'text-up' : 'text-down'}`}>
                         {pnl >= 0 ? '+' : ''}{Math.round(pnl).toLocaleString()} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)
                       </strong>
                     );

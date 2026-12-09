@@ -3,7 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import Dialog from './Dialog';
+import type { ActionRequest } from './PortfolioActionDialog';
+import EtfDividendExample from './EtfDividendExample';
+import EtfSummaryColumns from './EtfSummaryColumns';
+import { positionSummary } from '../utils/etfSummary';
+/** 價格顯示：NaN／缺值一律「—」 */
+const px = (v: number) => (Number.isFinite(v) ? `$${v}` : '—');
 import { Stock, EtfDetails, EtfConstituent, TwseEtfIndicator } from '../types';
 import { 
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer 
@@ -11,7 +18,8 @@ import {
 import { 
   Sparkles, Plus, Trash2, ArrowUpDown, Grid, Layers, Sliders, CheckSquare, 
   Square, Settings, Eye, EyeOff, Check, AlertCircle, ChevronDown, ChevronUp, Scale,
-  Bell, TrendingUp, Zap, Target, Edit2, ExternalLink, RefreshCw, Search, X
+  Bell, TrendingUp, Zap, Target, Edit2, ExternalLink, RefreshCw, Search, X,
+  ChevronRight,
 } from 'lucide-react';
 import { fetchEtfList, fetchInfo } from '../services/data';
 import StockSearchAutocomplete from './StockSearchAutocomplete';
@@ -19,18 +27,15 @@ import { TAIWAN_STOCKS_DATABASE } from '../data/taiwanStocks';
 
 interface EtfAnalysisProps {
   stocks: Stock[];
-  onToggleWatch: (id: string) => void;
-  onAddObservedStock?: (id: string, name: string, category?: string) => void;
-  onRemoveObservedStock?: (id: string) => void;
+  /** 開啟共用的觀察增刪對話框（加入觀察／移除觀察）；ETF 頁不會建立或刪除庫存 */
+  onRequestAction: (req: ActionRequest) => void;
   onUpdateStockName?: (id: string, newName: string) => void;
   onResetStockName?: (id: string) => void;
 }
 
 export default function EtfAnalysis({ 
   stocks, 
-  onToggleWatch,
-  onAddObservedStock,
-  onRemoveObservedStock,
+  onRequestAction,
   onUpdateStockName,
   onResetStockName
 }: EtfAnalysisProps) {
@@ -146,6 +151,8 @@ export default function EtfAnalysis({
 
   // Track expanded state for individual ETF cards
   const [expandedEtfs, setExpandedEtfs] = useState<Record<string, boolean>>({});
+  const [detailEtfId, setDetailEtfId] = useState<string | null>(null);
+  const detailOpener = useRef<HTMLElement | null>(null);
 
   // Helper to generate full Top 10 constituents for an ETF (for side-by-side comparison & weighted overlap)
   const getTop10Constituents = (etfId: string, baseConstituents: EtfConstituent[]): EtfConstituent[] => {
@@ -231,8 +238,21 @@ export default function EtfAnalysis({
     const isHighYield = category === '高股息';
     const isLeverageOrInverse = category === '槓桿型' || category === '反向型';
 
-    // Base price is 20-day SMA or current price, providing a stable trend-following reference
-    const basePrice = stock.indicators?.ma?.ma20 || stock.price;
+    // 基準：近 20 個交易日日 K 收盤平均（只用歷史日 K）；不足 20 日 → 資料不足，不以現價代替
+    const pos = positionSummary(stock);
+    if (!pos.ok || pos.ma20 === null) {
+      const NA = NaN;
+      return {
+        insufficient: true as const, reason: pos.reason,
+        yieldCheap: NA, yieldFair: NA, yieldExpensive: NA, yieldScore: '資料不足',
+        pbCheap: NA, pbFair: NA, pbExpensive: NA, pbScore: '資料不足',
+        peCheap: NA, peFair: NA, peExpensive: NA, peScore: '資料不足',
+        devCheap: NA, devFair: NA, devExpensive: NA, devScore: '資料不足',
+        cycleScore: '資料不足', starredMethod: pos.method, overallState: 'fair' as const,
+        actionAdvice: '資料不足', actionLabel: '位階資料不足', actionBg: 'bg-slate-500 text-white', textStyle: 'text-slate-600', cardBorder: 'border-slate-200/80',
+      };
+    }
+    const basePrice = pos.ma20;
 
     // 1. Yield Method (殖利率法)
     const yieldCheap = Number((basePrice * 0.93).toFixed(1));
@@ -293,28 +313,29 @@ export default function EtfAnalysis({
 
     if (starredScore === '便宜') {
       overallState = 'cheap';
-      actionAdvice = '買進';
-      actionLabel = '建議買進';
+      actionAdvice = '偏低';
+      actionLabel = '位階偏低（公式結果，非買賣建議）';
       actionBg = 'bg-emerald-500 text-white';
       textStyle = 'text-emerald-600';
       cardBorder = 'border-emerald-200 shadow-emerald-50/50';
     } else if (starredScore === '昂貴') {
       overallState = 'expensive';
-      actionAdvice = '賣出';
-      actionLabel = '建議賣出';
+      actionAdvice = '偏高';
+      actionLabel = '位階偏高（公式結果，非買賣建議）';
       actionBg = 'bg-rose-500 text-white';
       textStyle = 'text-rose-600';
       cardBorder = 'border-rose-200 shadow-rose-50/50';
     } else {
       overallState = 'fair';
-      actionAdvice = '持平';
-      actionLabel = '持平觀望';
-      actionBg = 'bg-amber-500 text-white';
-      textStyle = 'text-amber-600';
-      cardBorder = 'border-amber-200 shadow-amber-50/50';
+      actionAdvice = '區間內';
+      actionLabel = '位階在區間內（公式結果，非買賣建議）';
+      actionBg = 'bg-slate-600 text-white';
+      textStyle = 'text-slate-700';
+      cardBorder = 'border-slate-200/80';
     }
 
     return {
+      insufficient: false as const, reason: null as string | null,
       yieldCheap, yieldFair, yieldExpensive, yieldScore,
       pbCheap, pbFair, pbExpensive, pbScore,
       peCheap, peFair, peExpensive, peScore,
@@ -431,20 +452,11 @@ export default function EtfAnalysis({
       targetName = cleanCode === '00927' ? '群益半導體收益' : `台股 ${cleanCode}`;
     }
 
-    if (onAddObservedStock) {
-      onAddObservedStock(cleanCode, targetName, customCategory);
-      setCustomCodeInput('');
-      setCustomNameInput('');
-    }
+    requestWatchAdd([cleanCode]);
   };
 
-  const handleRemoveEtf = (id: string) => {
-    if (onRemoveObservedStock) {
-      onRemoveObservedStock(id);
-    } else {
-      onToggleWatch(id);
-    }
-  };
+  const handleRemoveEtf = (id: string) => onRequestAction({ kind: 'watch_remove', id });
+  const requestWatchAdd = (ids?: string[]) => onRequestAction({ kind: 'watch_add', etfOnly: true, presetIds: ids });
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
@@ -499,7 +511,7 @@ export default function EtfAnalysis({
               <div key={e.id} className="flex justify-between items-center py-1 border-b border-slate-50 last:border-0">
                 <span className="text-slate-400 font-mono w-5">{idx + 1}</span>
                 <span className="text-slate-700 flex-1">{e.name} <span className="text-[10px] font-mono text-slate-400">({e.id})</span></span>
-                <span className={`font-mono ${e.change >= 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                <span className={`font-mono ${e.change >= 0 ? 'text-up' : 'text-down'}`}>
                   {e.change >= 0 ? '▲' : '▼'} {Math.abs(e.change).toFixed(2)}%
                 </span>
               </div>
@@ -587,7 +599,7 @@ export default function EtfAnalysis({
       {activeAnalysisView === 'twse_table' ? (
         <div className="space-y-6 animate-fade-in">
           {/* TWSE Official Banner & Explain */}
-          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-6 border border-slate-800 shadow-xl relative overflow-hidden">
+          <div className="bg-slate-900 text-white rounded-3xl p-6 border border-slate-800 shadow-xl relative overflow-hidden">
             <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-2 max-w-2xl">
                 <div className="flex items-center gap-2">
@@ -1028,44 +1040,36 @@ export default function EtfAnalysis({
                           <td className="py-2.5 px-3.5 text-center font-sans">
                             <div className="flex items-center justify-center gap-1.5">
                               <button
-                                onClick={() => {
-                                  if (stockRecord) {
-                                    onToggleWatch(item.id);
-                                  } else if (onAddObservedStock) {
-                                    onAddObservedStock(item.id, displayName, '高股息');
-                                  }
-                                }}
+                                type="button"
+                                aria-pressed={isWatched}
+                                onClick={() => (isWatched ? handleRemoveEtf(item.id) : requestWatchAdd([item.id]))}
                                 className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
                                   isWatched
                                     ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200'
                                     : 'bg-slate-100 text-slate-700 hover:bg-indigo-600 hover:text-white border border-slate-200'
                                 }`}
-                                title={isWatched ? '已在觀察清單中 (點擊取消)' : '加入觀察清單'}
+                                title={isWatched ? '已觀察（點擊開啟「移除觀察」確認）' : '加入觀察'}
                               >
                                 {isWatched ? (
                                   <>
                                     <CheckSquare className="w-3 h-3 text-indigo-600" />
-                                    <span>已觀察</span>
+                                    <span>移除觀察</span>
                                   </>
                                 ) : (
                                   <>
                                     <Plus className="w-3 h-3" />
-                                    <span>觀察</span>
+                                    <span>加入觀察</span>
                                   </>
                                 )}
                               </button>
 
                               <button
-                                onClick={() => {
-                                  if (!stockRecord && onAddObservedStock) {
-                                    onAddObservedStock(item.id, displayName, '高股息');
-                                  }
-                                  setActiveAnalysisView('cards');
-                                }}
+                                type="button"
+                                onClick={() => (isWatched ? setActiveAnalysisView('cards') : requestWatchAdd([item.id]))}
                                 className="px-2 py-1 rounded-lg text-xs font-bold text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 cursor-pointer transition-all"
-                                title="前往5維診斷卡"
+                                title={isWatched ? '前往診斷卡' : '診斷卡只顯示已觀察的 ETF：先開啟「加入觀察」確認'}
                               >
-                                診斷卡
+                                {isWatched ? '診斷卡' : '加入後看診斷卡'}
                               </button>
                             </div>
                           </td>
@@ -1162,26 +1166,14 @@ export default function EtfAnalysis({
             </button>
           </div>
 
-          {/* Quick Search Autocomplete */}
-          <div className="w-full sm:w-64">
-            <StockSearchAutocomplete
-              observedIds={allEtfs.filter(e => e.isObserved).map(e => e.id)}
-              onSelectStock={(id, name, cat) => {
-                if (onAddObservedStock) {
-                  onAddObservedStock(id, name, cat || '高股息');
-                }
-              }}
-              placeholder="搜尋 ETF 代號或名稱 (如 0050, 00878, 元大)..."
-            />
-          </div>
-
-          {/* Watchlist management button */}
           <button
-            onClick={() => setIsWatchlistModalOpen(true)}
-            className="flex items-center gap-1 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0"
+            type="button"
+            onClick={() => requestWatchAdd()}
+            data-testid="btn-etf-watch-add"
+            className="min-h-10 flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-4 rounded-md text-sm font-bold cursor-pointer shrink-0"
           >
-            <Settings className="w-4 h-4" />
-            增減觀察清單
+            <Plus aria-hidden="true" className="w-4 h-4" />
+            加入觀察
           </button>
         </div>
       </div>
@@ -1233,7 +1225,7 @@ export default function EtfAnalysis({
                               <span className="font-mono font-black text-slate-800 text-sm block">
                                 NT$ {stock.price.toFixed(2)}
                               </span>
-                              <span className={`text-[10px] font-bold font-mono inline-flex items-center gap-0.5 ${stock.change >= 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                              <span className={`text-[10px] font-bold font-mono inline-flex items-center gap-0.5 ${stock.change >= 0 ? 'text-up' : 'text-down'}`}>
                                 {stock.change >= 0 ? '▲' : '▼'}{Math.abs(stock.change).toFixed(2)}%
                               </span>
                             </div>
@@ -1316,36 +1308,29 @@ export default function EtfAnalysis({
 
                           {/* 3. Scale & Yield Row */}
                           <div className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-400 font-bold">
-                            <span>規模: {stock.etfDetails?.fundSize || 0} 億</span>
+                            <span>規模: {stock.etfDetails?.fundSize ? `${stock.etfDetails.fundSize} 億` : '—'}</span>
                             <span>•</span>
-                            <span>殖利率: {stock.etfDetails?.annualizedYield || 0}%</span>
+                            <span>殖利率: {stock.etfDetails?.annualizedYield ? `${stock.etfDetails.annualizedYield}%` : '—'}</span>
                           </div>
 
                           {/* 4. Dividend ex-dividend Prediction Block */}
                           <div className="mt-2.5 bg-amber-50 border border-amber-200/40 rounded-xl px-2.5 py-1.5 flex items-center justify-between text-[11px] text-amber-800 font-bold">
                             <span className="flex items-center gap-1 text-[10px]">
                               <Bell className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                              除息預測
+                              除息日（內建參考，未經官方確認）
                             </span>
                             <span className="font-mono text-[10px]">
                               {stock.etfDetails?.nextExDate ? `${stock.etfDetails.nextExDate.replace('2026-', '')} (${stock.etfDetails.nextAmount}元)` : '無'}
                             </span>
                           </div>
 
-                          {/* 5. Tags Row */}
+                          {/* 5. 類別／配息頻率 */}
                           <div className="flex flex-wrap gap-1 mt-2">
-                            <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-md border ${
-                              (stock.etfDetails?.discountPremium || 0) >= 0 
-                                ? 'bg-rose-50 text-rose-600 border-rose-200/30' 
-                                : 'bg-emerald-50 text-emerald-600 border-emerald-200/30'
-                            }`}>
-                              {(stock.etfDetails?.discountPremium || 0) >= 0 ? '溢價' : '折價'} {Math.abs(stock.etfDetails?.discountPremium || 0).toFixed(2)}%
-                            </span>
-                            <span className="text-[9px] bg-slate-50 text-slate-600 border border-slate-200/30 px-1.5 py-0.5 rounded-md font-bold">
+                            <span className="text-[10px] bg-slate-50 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded-md font-bold">
                               {stock.etfDetails?.category || 'ETF'}
                             </span>
-                            <span className="text-[9px] bg-indigo-50 text-indigo-600 border border-indigo-200/20 px-1.5 py-0.5 rounded-md font-bold">
-                              {stock.etfDetails?.distributionFreq || '季配'}
+                            <span className="text-[10px] bg-slate-50 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded-md font-bold">
+                              {stock.etfDetails?.distributionFreq || '配息頻率未知'}
                             </span>
                           </div>
 
@@ -1357,235 +1342,20 @@ export default function EtfAnalysis({
                             </span>
                           </div>
 
-                          {/* 7. Prominent Target Price Valuation Box (主推估值法目標價試算) */}
-                          {(() => {
-                            const primaryCheap = 
-                              valuation.starredMethod === 'yield' ? valuation.yieldCheap :
-                              valuation.starredMethod === 'pb' ? valuation.pbCheap :
-                              valuation.starredMethod === 'pe' ? valuation.peCheap : valuation.devCheap;
+                          {/* 7. 摘要欄：折／溢價 與 當前位階 分開 */}
+                          <EtfSummaryColumns stock={stock} />
 
-                            const primaryExpensive = 
-                              valuation.starredMethod === 'yield' ? valuation.yieldExpensive :
-                              valuation.starredMethod === 'pb' ? valuation.pbExpensive :
-                              valuation.starredMethod === 'pe' ? valuation.peExpensive : valuation.devExpensive;
-
-                            const primaryMethodName = 
-                              valuation.starredMethod === 'yield' ? '殖利率估值法' :
-                              valuation.starredMethod === 'pb' ? '淨值比估值法' :
-                              valuation.starredMethod === 'pe' ? '本益比估值法' : '均線乖離估值法';
-
-                            return (
-                              <div className="mt-3 bg-slate-900 text-white rounded-2xl p-3 shadow-sm border border-slate-800">
-                                <div className="flex items-center justify-between text-[11px] font-black mb-2">
-                                  <span className="flex items-center gap-1 text-amber-300">
-                                    <Target className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                                    {primaryMethodName} (主推★)
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                                    valuation.overallState === 'cheap' ? 'bg-emerald-500 text-white' :
-                                    valuation.overallState === 'expensive' ? 'bg-rose-500 text-white' : 'bg-amber-500 text-white'
-                                  }`}>
-                                    當前位階: {valuation.actionAdvice}
-                                  </span>
-                                </div>
-
-                                <div className="grid grid-cols-3 gap-1.5 text-center">
-                                  <div className="bg-emerald-950/80 border border-emerald-500/50 rounded-xl p-1.5">
-                                    <div className="text-[9px] font-black text-emerald-400">🟢 便宜價</div>
-                                    <div className="text-xs font-black font-mono text-emerald-200 mt-0.5">
-                                      ≤ ${primaryCheap}
-                                    </div>
-                                  </div>
-
-                                  <div className="bg-amber-950/80 border border-amber-500/50 rounded-xl p-1.5">
-                                    <div className="text-[9px] font-black text-amber-400">🟡 合理價區間</div>
-                                    <div className="text-[10px] font-black font-mono text-amber-200 mt-0.5">
-                                      ${primaryCheap} ~ ${primaryExpensive}
-                                    </div>
-                                  </div>
-
-                                  <div className="bg-rose-950/80 border border-rose-500/50 rounded-xl p-1.5">
-                                    <div className="text-[9px] font-black text-rose-400">🔴 昂貴價</div>
-                                    <div className="text-xs font-black font-mono text-rose-200 mt-0.5">
-                                      ≥ ${primaryExpensive}
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })()}
-
-                          {/* 8. Valuation Accordion Toggle */}
+                          {/* 8. 五維估值明細：側欄／底部抽屜，不推移版面 */}
                           <button
-                            onClick={() => {
-                              setExpandedEtfs(prev => ({
-                                ...prev,
-                                [stock.id]: !isEtfExpanded
-                              }));
-                            }}
-                            className="w-full mt-3 py-2 px-3 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 rounded-xl flex items-center justify-between text-xs text-slate-700 font-black cursor-pointer select-none transition-all shadow-2xs"
+                            type="button"
+                            aria-haspopup="dialog"
+                            data-testid={`etf-detail-${stock.id}`}
+                            onClick={(ev) => { detailOpener.current = ev.currentTarget; setDetailEtfId(stock.id); }}
+                            className="w-full mt-3 min-h-10 py-2 px-3 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg flex items-center justify-between text-xs text-slate-800 font-black cursor-pointer"
                           >
-                            <span>完整5維估值明細 (點擊{isEtfExpanded ? '折疊' : '展開'})</span>
-                            {isEtfExpanded ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+                            <span>查看五維估值明細</span>
+                            <ChevronRight aria-hidden="true" className="w-4 h-4 text-slate-500" />
                           </button>
-
-                          {/* 9. Expanded valuation panel with clear cheap/fair/expensive price grids */}
-                          {isEtfExpanded && (
-                            <div className="mt-3 space-y-2 border-t border-dashed border-slate-200 pt-3">
-                              {/* Row 1: Yield (殖利率法) */}
-                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
-                                valuation.starredMethod === 'yield' 
-                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
-                                  : 'border-slate-200 bg-slate-50/50'
-                              }`}>
-                                <div className="flex items-center justify-between text-[11px] font-black">
-                                  <span className={valuation.starredMethod === 'yield' ? 'text-indigo-900' : 'text-slate-700'}>
-                                    1. 殖利率估值法 {valuation.starredMethod === 'yield' && <span className="text-amber-500">★ (主推)</span>}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
-                                    valuation.yieldScore === '便宜' ? 'bg-emerald-500' :
-                                    valuation.yieldScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
-                                  }`}>
-                                    {valuation.yieldScore}
-                                  </span>
-                                </div>
-                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
-                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
-                                    <span className="font-black">≤ ${valuation.yieldCheap}</span>
-                                  </div>
-                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
-                                    <span className="font-black">${valuation.yieldCheap}~${valuation.yieldExpensive}</span>
-                                  </div>
-                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
-                                    <span className="font-black">≥ ${valuation.yieldExpensive}</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Row 2: PB (淨值比法) */}
-                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
-                                valuation.starredMethod === 'pb' 
-                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
-                                  : 'border-slate-200 bg-slate-50/50'
-                              }`}>
-                                <div className="flex items-center justify-between text-[11px] font-black">
-                                  <span className={valuation.starredMethod === 'pb' ? 'text-indigo-900' : 'text-slate-700'}>
-                                    2. 淨值比估值法 {valuation.starredMethod === 'pb' && <span className="text-amber-500">★ (主推)</span>}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
-                                    valuation.pbScore === '便宜' ? 'bg-emerald-500' :
-                                    valuation.pbScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
-                                  }`}>
-                                    {valuation.pbScore}
-                                  </span>
-                                </div>
-                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
-                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
-                                    <span className="font-black">≤ ${valuation.pbCheap}</span>
-                                  </div>
-                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
-                                    <span className="font-black">${valuation.pbCheap}~${valuation.pbExpensive}</span>
-                                  </div>
-                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
-                                    <span className="font-black">≥ ${valuation.pbExpensive}</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Row 3: PE (本益比法) */}
-                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
-                                valuation.starredMethod === 'pe' 
-                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
-                                  : 'border-slate-200 bg-slate-50/50'
-                              }`}>
-                                <div className="flex items-center justify-between text-[11px] font-black">
-                                  <span className={valuation.starredMethod === 'pe' ? 'text-indigo-900' : 'text-slate-700'}>
-                                    3. 本益比估值法 {valuation.starredMethod === 'pe' && <span className="text-amber-500">★ (主推)</span>}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
-                                    valuation.peScore === '便宜' ? 'bg-emerald-500' :
-                                    valuation.peScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
-                                  }`}>
-                                    {valuation.peScore}
-                                  </span>
-                                </div>
-                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
-                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
-                                    <span className="font-black">≤ ${valuation.peCheap}</span>
-                                  </div>
-                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
-                                    <span className="font-black">${valuation.peCheap}~${valuation.peExpensive}</span>
-                                  </div>
-                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
-                                    <span className="font-black">≥ ${valuation.peExpensive}</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Row 4: Deviation (均線乖離法) */}
-                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
-                                valuation.starredMethod === 'dev' 
-                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
-                                  : 'border-slate-200 bg-slate-50/50'
-                              }`}>
-                                <div className="flex items-center justify-between text-[11px] font-black">
-                                  <span className={valuation.starredMethod === 'dev' ? 'text-indigo-900' : 'text-slate-700'}>
-                                    4. 均線乖離估值法 {valuation.starredMethod === 'dev' && <span className="text-amber-500">★ (主推)</span>}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
-                                    valuation.devScore === '便宜' ? 'bg-emerald-500' :
-                                    valuation.devScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
-                                  }`}>
-                                    {valuation.devScore}
-                                  </span>
-                                </div>
-                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
-                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
-                                    <span className="font-black">≤ ${valuation.devCheap}</span>
-                                  </div>
-                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
-                                    <span className="font-black">${valuation.devCheap}~${valuation.devExpensive}</span>
-                                  </div>
-                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
-                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
-                                    <span className="font-black">≥ ${valuation.devExpensive}</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Row 5: Cycle (景氣燈號對照) */}
-                              <div className="p-2 border border-slate-200 bg-slate-50/50 rounded-xl flex items-center justify-between text-[11px] font-black">
-                                <div>
-                                  <span className="text-slate-800">5. 景氣對策燈號對照</span>
-                                  <span className="block text-[9px] text-slate-400 font-normal">
-                                    當前國發會燈號: {businessCycleLight === 'blue' ? '藍燈(低迷)' : businessCycleLight === 'yellow-blue' ? '黃藍燈' : businessCycleLight === 'green' ? '綠燈' : businessCycleLight === 'yellow-red' ? '黃紅燈' : '紅燈(熱絡)'}
-                                  </span>
-                                </div>
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
-                                  valuation.cycleScore === '便宜' ? 'bg-emerald-500' :
-                                  valuation.cycleScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
-                                }`}>
-                                  {valuation.cycleScore}
-                                </span>
-                              </div>
-
-                              {/* Overall Advice Banner inside Card */}
-                              <div className={`mt-3 py-2 px-3 rounded-xl flex items-center justify-center text-xs font-black gap-1.5 shadow-xs ${valuation.actionBg}`}>
-                                <span>綜合評估：{valuation.actionLabel} ({valuation.actionAdvice})</span>
-                              </div>
-                            </div>
-                          )}
                         </div>
 
                         {/* 10. Card Footer Actions */}
@@ -1609,8 +1379,10 @@ export default function EtfAnalysis({
                           </button>
 
                           <button
+                            type="button"
                             onClick={() => handleRemoveEtf(stock.id)}
-                            className="text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer"
+                            data-testid={`etf-remove-${stock.id}`}
+                            className="min-h-9 text-up hover:bg-up-soft px-2.5 rounded-md border border-up/40 cursor-pointer"
                           >
                             移除觀察
                           </button>
@@ -1839,140 +1611,245 @@ export default function EtfAnalysis({
       )}
 
       {/* Dynamic Watchlist Toggle Modal */}
-      {isWatchlistModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl border border-slate-200 max-w-lg w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-            
-            <div className="px-5 py-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h4 className="font-black text-slate-800 text-sm tracking-tight">自訂觀察 ETF 列表</h4>
-                <p className="text-[10px] text-slate-400">勾選要在分析畫面呈現的 ETF，取消勾選則隱藏</p>
+
+
+      {/* 五維估值明細：桌面右側側欄、手機底部抽屜（Escape 關閉、回焦、背景不捲動） */}
+      {(() => {
+        const stock = detailEtfId ? allEtfs.find((x) => x.id === detailEtfId) : undefined;
+        const valuation = stock ? getValuationDetails(stock) : null;
+        return (
+          <Dialog
+            open={!!stock && !!valuation}
+            onClose={() => setDetailEtfId(null)}
+            returnFocusTo={detailOpener.current}
+            title={stock ? `${stock.name}（${stock.id}）五維估值明細` : ''}
+            description="均以近 20 個交易日日 K 收盤平均（月線）為基準乘上各法倍數；為公式結果，非買賣建議。"
+            testId="etf-detail-dialog"
+          >
+            {stock && valuation && (
+              <div className="space-y-3">
+                <EtfSummaryColumns stock={stock} />
+                {valuation.insufficient && <p className="text-xs text-pending font-bold">資料不足：{valuation.reason}，各估值法區間不計算。</p>}
+                          {(() => {
+                            const primaryCheap = 
+                              valuation.starredMethod === 'yield' ? valuation.yieldCheap :
+                              valuation.starredMethod === 'pb' ? valuation.pbCheap :
+                              valuation.starredMethod === 'pe' ? valuation.peCheap : valuation.devCheap;
+
+                            const primaryExpensive = 
+                              valuation.starredMethod === 'yield' ? valuation.yieldExpensive :
+                              valuation.starredMethod === 'pb' ? valuation.pbExpensive :
+                              valuation.starredMethod === 'pe' ? valuation.peExpensive : valuation.devExpensive;
+
+                            const primaryMethodName = 
+                              valuation.starredMethod === 'yield' ? '殖利率估值法' :
+                              valuation.starredMethod === 'pb' ? '淨值比估值法' :
+                              valuation.starredMethod === 'pe' ? '本益比估值法' : '均線乖離估值法';
+
+                            return (
+                              <div className="mt-3 bg-slate-900 text-white rounded-2xl p-3 shadow-sm border border-slate-800">
+                                <div className="flex items-center justify-between text-[11px] font-black mb-2">
+                                  <span className="flex items-center gap-1 text-amber-300">
+                                    <Target className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    {primaryMethodName} (主推★)
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                    valuation.overallState === 'cheap' ? 'bg-emerald-500 text-white' :
+                                    valuation.overallState === 'expensive' ? 'bg-rose-500 text-white' : 'bg-amber-500 text-white'
+                                  }`}>
+                                    當前位階: {valuation.actionAdvice}
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-1.5 text-center">
+                                  <div className="bg-emerald-950/80 border border-emerald-500/50 rounded-xl p-1.5">
+                                    <div className="text-[9px] font-black text-emerald-400">🟢 便宜價</div>
+                                    <div className="text-xs font-black font-mono text-emerald-200 mt-0.5">
+                                      ≤ {px(primaryCheap)}
+                                    </div>
+                                  </div>
+
+                                  <div className="bg-amber-950/80 border border-amber-500/50 rounded-xl p-1.5">
+                                    <div className="text-[9px] font-black text-amber-400">🟡 合理價區間</div>
+                                    <div className="text-[10px] font-black font-mono text-amber-200 mt-0.5">
+                                      {px(primaryCheap)} ~ {px(primaryExpensive)}
+                                    </div>
+                                  </div>
+
+                                  <div className="bg-rose-950/80 border border-rose-500/50 rounded-xl p-1.5">
+                                    <div className="text-[9px] font-black text-rose-400">🔴 昂貴價</div>
+                                    <div className="text-xs font-black font-mono text-rose-200 mt-0.5">
+                                      ≥ {px(primaryExpensive)}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
+
+
+                            <div className="mt-3 space-y-2 border-t border-dashed border-slate-200 pt-3">
+                              {/* Row 1: Yield (殖利率法) */}
+                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
+                                valuation.starredMethod === 'yield' 
+                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
+                                  : 'border-slate-200 bg-slate-50/50'
+                              }`}>
+                                <div className="flex items-center justify-between text-[11px] font-black">
+                                  <span className={valuation.starredMethod === 'yield' ? 'text-indigo-900' : 'text-slate-700'}>
+                                    1. 殖利率估值法 {valuation.starredMethod === 'yield' && <span className="text-amber-500">★ (主推)</span>}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
+                                    valuation.yieldScore === '便宜' ? 'bg-emerald-500' :
+                                    valuation.yieldScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
+                                  }`}>
+                                    {valuation.yieldScore}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
+                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
+                                    <span className="font-black">≤ {px(valuation.yieldCheap)}</span>
+                                  </div>
+                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
+                                    <span className="font-black">{px(valuation.yieldCheap)}~{px(valuation.yieldExpensive)}</span>
+                                  </div>
+                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
+                                    <span className="font-black">≥ {px(valuation.yieldExpensive)}</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Row 2: PB (淨值比法) */}
+                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
+                                valuation.starredMethod === 'pb' 
+                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
+                                  : 'border-slate-200 bg-slate-50/50'
+                              }`}>
+                                <div className="flex items-center justify-between text-[11px] font-black">
+                                  <span className={valuation.starredMethod === 'pb' ? 'text-indigo-900' : 'text-slate-700'}>
+                                    2. 淨值比估值法 {valuation.starredMethod === 'pb' && <span className="text-amber-500">★ (主推)</span>}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
+                                    valuation.pbScore === '便宜' ? 'bg-emerald-500' :
+                                    valuation.pbScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
+                                  }`}>
+                                    {valuation.pbScore}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
+                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
+                                    <span className="font-black">≤ {px(valuation.pbCheap)}</span>
+                                  </div>
+                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
+                                    <span className="font-black">{px(valuation.pbCheap)}~{px(valuation.pbExpensive)}</span>
+                                  </div>
+                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
+                                    <span className="font-black">≥ {px(valuation.pbExpensive)}</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Row 3: PE (本益比法) */}
+                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
+                                valuation.starredMethod === 'pe' 
+                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
+                                  : 'border-slate-200 bg-slate-50/50'
+                              }`}>
+                                <div className="flex items-center justify-between text-[11px] font-black">
+                                  <span className={valuation.starredMethod === 'pe' ? 'text-indigo-900' : 'text-slate-700'}>
+                                    3. 本益比估值法 {valuation.starredMethod === 'pe' && <span className="text-amber-500">★ (主推)</span>}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
+                                    valuation.peScore === '便宜' ? 'bg-emerald-500' :
+                                    valuation.peScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
+                                  }`}>
+                                    {valuation.peScore}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
+                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
+                                    <span className="font-black">≤ {px(valuation.peCheap)}</span>
+                                  </div>
+                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
+                                    <span className="font-black">{px(valuation.peCheap)}~{px(valuation.peExpensive)}</span>
+                                  </div>
+                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
+                                    <span className="font-black">≥ {px(valuation.peExpensive)}</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Row 4: Deviation (均線乖離法) */}
+                              <div className={`p-2 rounded-xl border space-y-1.5 transition-all ${
+                                valuation.starredMethod === 'dev' 
+                                  ? 'border-2 border-indigo-500 bg-indigo-50/20' 
+                                  : 'border-slate-200 bg-slate-50/50'
+                              }`}>
+                                <div className="flex items-center justify-between text-[11px] font-black">
+                                  <span className={valuation.starredMethod === 'dev' ? 'text-indigo-900' : 'text-slate-700'}>
+                                    4. 均線乖離估值法 {valuation.starredMethod === 'dev' && <span className="text-amber-500">★ (主推)</span>}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
+                                    valuation.devScore === '便宜' ? 'bg-emerald-500' :
+                                    valuation.devScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
+                                  }`}>
+                                    {valuation.devScore}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
+                                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-emerald-600">便宜價</span>
+                                    <span className="font-black">≤ {px(valuation.devCheap)}</span>
+                                  </div>
+                                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-amber-600">合理價區間</span>
+                                    <span className="font-black">{px(valuation.devCheap)}~{px(valuation.devExpensive)}</span>
+                                  </div>
+                                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-1">
+                                    <span className="block text-[8px] font-sans font-black text-rose-600">昂貴價</span>
+                                    <span className="font-black">≥ {px(valuation.devExpensive)}</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Row 5: Cycle (景氣燈號對照) */}
+                              <div className="p-2 border border-slate-200 bg-slate-50/50 rounded-xl flex items-center justify-between text-[11px] font-black">
+                                <div>
+                                  <span className="text-slate-800">5. 景氣對策燈號對照</span>
+                                  <span className="block text-[9px] text-slate-400 font-normal">
+                                    當前國發會燈號: {businessCycleLight === 'blue' ? '藍燈(低迷)' : businessCycleLight === 'yellow-blue' ? '黃藍燈' : businessCycleLight === 'green' ? '綠燈' : businessCycleLight === 'yellow-red' ? '黃紅燈' : '紅燈(熱絡)'}
+                                  </span>
+                                </div>
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-black text-white ${
+                                  valuation.cycleScore === '便宜' ? 'bg-emerald-500' :
+                                  valuation.cycleScore === '昂貴' ? 'bg-rose-500' : 'bg-amber-500'
+                                }`}>
+                                  {valuation.cycleScore}
+                                </span>
+                              </div>
+
+                              {/* Overall Advice Banner inside Card */}
+                              <div className={`mt-3 py-2 px-3 rounded-xl flex items-center justify-center text-xs font-black gap-1.5 shadow-xs {px(valuation.actionBg)}`}>
+                                <span>綜合評估：{valuation.actionLabel} ({valuation.actionAdvice})</span>
+                              </div>
+                            </div>
               </div>
-              <button
-                onClick={() => setIsWatchlistModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 font-black text-xs cursor-pointer bg-slate-150 p-1 rounded-full"
-              >
-                關閉
-              </button>
-            </div>
+            )}
+          </Dialog>
+        );
+      })()}
 
-            <div className="p-5 overflow-y-auto space-y-4 flex-1">
-              
-              {/* Add Custom ETF Form with Autocomplete Search */}
-              <div className="bg-indigo-50/50 p-3.5 rounded-2xl border border-indigo-100 space-y-2">
-                <span className="text-[10px] text-indigo-700 font-black block tracking-wide">
-                  🔍 搜尋並新增觀察標的 (支援代號或名稱)
-                </span>
-                <StockSearchAutocomplete
-                  observedIds={allEtfs.filter(e => e.isObserved).map(e => e.id)}
-                  onSelectStock={(id, name, cat) => {
-                    if (onAddObservedStock) {
-                      onAddObservedStock(id, name, cat || '高股息');
-                    }
-                  }}
-                  placeholder="輸入代號或名稱搜尋 (如 00878, 元大, 2330)..."
-                />
-              </div>
-
-              {/* Manual Add Custom ETF Form */}
-              <form onSubmit={handleAddCustomEtf} className="bg-slate-50 p-3 rounded-2xl border border-slate-200/60 space-y-2">
-                <span className="text-[9px] text-slate-400 uppercase font-black block tracking-wider">
-                  手動輸入自訂 ETF
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="ETF代號 (如 0050)"
-                    value={customCodeInput}
-                    onChange={(e) => setCustomCodeInput(e.target.value)}
-                    className="bg-white border border-slate-200 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="名稱 (如 元大台灣50)"
-                    value={customNameInput}
-                    onChange={(e) => setCustomNameInput(e.target.value)}
-                    className="bg-white border border-slate-200 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <select
-                    value={customCategory}
-                    onChange={(e) => setCustomCategory(e.target.value)}
-                    className="flex-1 bg-white border border-slate-200 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="市值型">市值型</option>
-                    <option value="高股息">高股息</option>
-                    <option value="主動型共同基金">主動型</option>
-                    <option value="槓桿型">槓桿型</option>
-                    <option value="反向型">反向型</option>
-                  </select>
-                  <button
-                    type="submit"
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-1.5 rounded-xl transition-all cursor-pointer shadow-sm shrink-0"
-                  >
-                    新增觀察
-                  </button>
-                </div>
-              </form>
-
-              {/* Checkbox list of all ETFs */}
-              <div className="space-y-2">
-                <span className="text-[9px] text-slate-400 uppercase font-black block tracking-wider">
-                  已存在系統中的 ETF 列表 ({allEtfs.length} 檔)
-                </span>
-                <div className="divide-y divide-slate-100 max-h-[250px] overflow-y-auto pr-1">
-                  {allEtfs.map(etf => (
-                    <div key={etf.id} className="flex items-center justify-between py-2 text-xs">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onToggleWatch(etf.id)}
-                          className="text-indigo-600 cursor-pointer"
-                        >
-                          {etf.isObserved ? (
-                            <CheckSquare className="w-4 h-4" />
-                          ) : (
-                            <Square className="w-4 h-4 text-slate-300" />
-                          )}
-                        </button>
-                        <span className="font-bold text-slate-700">
-                          {etf.name} <span className="text-[10px] font-mono text-slate-400">({etf.id})</span>
-                        </span>
-                        <span className="text-[9px] bg-slate-100 text-slate-500 px-1 rounded-sm">
-                          {etf.etfDetails?.category || 'ETF'}
-                        </span>
-                      </div>
-                      
-                      <button
-                        onClick={() => handleRemoveEtf(etf.id)}
-                        className="text-slate-400 hover:text-rose-600 font-medium cursor-pointer"
-                        title="徹底刪除"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-            </div>
-
-            <div className="px-5 py-4 bg-slate-50 border-t border-slate-100 flex justify-end">
-              <button
-                onClick={() => setIsWatchlistModalOpen(false)}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-5 py-2 rounded-xl transition-all cursor-pointer shadow-sm"
-              >
-                完成
-              </button>
-            </div>
-
-          </div>
-        </div>
-      )}
-
+      {/* 配息月份搭配示例（唯讀） */}
+      <EtfDividendExample />
     </div>
   );
 }

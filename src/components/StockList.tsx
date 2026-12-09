@@ -7,22 +7,27 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Search, TrendingUp, TrendingDown, Eye, Filter, Bell, AlertCircle, ShoppingCart, Trash2, Plus, X, Edit2, Check } from 'lucide-react';
 import { Stock } from '../types';
 import StockSearchAutocomplete from './StockSearchAutocomplete';
-import { computeRisks, mergeTags, riskCount, worstLevel } from '../utils/riskEngine';
-import { getAllTags, getChipRows, getFundamental, getInstRows } from '../utils/officialStore';
+import { assessStock } from '../utils/assess';
 
 const fmtPrice = (s: Stock) => (s.price > 0 ? `NT$ ${s.price.toFixed(2)}` : '—');
 const fmtChg = (s: Stock) => (s.price > 0 ? `${s.change >= 0 ? '+' : ''}${s.change.toFixed(2)}%` : '—');
 
-// 風險徽章：只顯示「中／高」風險的項目數；資料不足不算風險
+// 風險徽章：「已確認」的中高風險顯示數字；「待核對」另以琥珀色標示，不算正式警報
 const RiskBadge = ({ stock, version }: { stock: Stock; version: number }) => {
-  const info = React.useMemo(() => {
-    const tags = mergeTags(getAllTags()).filter((t) => t.stock_id === stock.id);
-    const alerts = computeRisks({ stockId: stock.id, candles: stock.candleHistory, fundamental: getFundamental(stock.id), chip: getChipRows(stock.id), inst: getInstRows(stock.id), tags });
-    return { n: riskCount(alerts), level: worstLevel(alerts), titles: alerts.filter((a) => a.level === 'high' || a.level === 'medium').map((a) => a.title).join('、') };
-  }, [stock.id, stock.candleHistory, version]);
-  if (info.n === 0) return null;
-  const cls = info.level === 'high' ? 'bg-rose-600 text-white' : 'bg-amber-500 text-white';
-  return <span title={info.titles} className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${cls}`}>⚠ {info.n}</span>;
+  const ev = React.useMemo(() => assessStock(stock), [stock, version]);
+  const conf = ev.confirmed.filter((a) => a.level === 'high' || a.level === 'medium');
+  const pend = ev.pending.filter((a) => a.level === 'high' || a.level === 'medium');
+  if (conf.length === 0 && pend.length === 0) return null;
+  return (
+    <span className="inline-flex gap-1 shrink-0">
+      {conf.length > 0 && (
+        <span title={`已確認：${conf.map((a) => a.title).join('、')}`} className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-confirmed text-white">風險 {conf.length}</span>
+      )}
+      {pend.length > 0 && (
+        <span title={`待核對：${pend.map((a) => `${a.title}（${a.reason ?? ''}）`).join('、')}`} className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-pending-soft text-pending border border-amber-300">待核對 {pend.length}</span>
+      )}
+    </span>
+  );
 };
 
 // Sparkline SVG Helper
@@ -42,7 +47,7 @@ const Sparkline = ({ data }: { data: number[] }) => {
   }).join(' ');
 
   const isUp = lastTen[lastTen.length - 1] >= lastTen[0];
-  const strokeColor = isUp ? '#10b981' : '#f43f5e';
+  const strokeColor = isUp ? '#c62828' : '#17784a'; // 台股：漲紅跌綠
 
   return (
     <svg width={width} height={height} className="opacity-90">
@@ -116,14 +121,14 @@ const StockRow = ({
   const k = stock.indicators.kd.k;
   const d = stock.indicators.kd.d;
   const kdCrossLabel = k > d ? 'K > D 多' : 'K < D 空';
-  const kdCrossClass = k > d ? 'text-emerald-600 bg-emerald-50 border border-emerald-100' : 'text-rose-600 bg-rose-50 border border-rose-100';
+  const kdCrossClass = k > d ? 'text-up bg-up-soft border border-up-soft' : 'text-down bg-down-soft border border-down-soft';
 
   const macdHist = stock.indicators.macd.hist;
-  const macdClass = macdHist >= 0 ? 'text-emerald-600' : 'text-rose-600';
+  const macdClass = macdHist >= 0 ? 'text-up' : 'text-down';
 
   let flashBg = '';
-  if (flash === 'up') flashBg = 'bg-emerald-500/10';
-  if (flash === 'down') flashBg = 'bg-rose-500/10';
+  if (flash === 'up') flashBg = 'bg-up-soft';
+  if (flash === 'down') flashBg = 'bg-down-soft';
 
   return (
     <tr
@@ -216,7 +221,7 @@ const StockRow = ({
       <td className="py-3 px-4 font-mono font-bold text-right text-slate-900">
         {fmtPrice(stock)}
       </td>
-      <td className={`py-3 px-4 font-mono font-bold text-right ${stock.change >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+      <td className={`py-3 px-4 font-mono font-bold text-right ${!(stock.price > 0) ? 'text-slate-400' : stock.change >= 0 ? 'text-up' : 'text-down'}`}>
         {fmtChg(stock)}
       </td>
 
@@ -250,16 +255,19 @@ const StockCard = ({
   isSelected,
   onSelect,
   activeAlertsCount,
-  onUpdateStockName
+  onUpdateStockName,
+  version = 0
 }: {
   stock: Stock;
   isSelected: boolean;
   onSelect: () => void;
   activeAlertsCount: number;
   onUpdateStockName?: (id: string, newName: string) => void;
+  version?: number;
   key?: React.Key;
 }) => {
   const isUp = stock.change >= 0;
+  const hasPx = stock.price > 0;
   const [isEditing, setIsEditing] = useState(false);
   const [cardNameInput, setCardNameInput] = useState(stock.name);
 
@@ -328,12 +336,13 @@ const StockCard = ({
 
         <div className="text-right">
           <p className="font-mono font-bold text-sm text-slate-900">{fmtPrice(stock)}</p>
-          <p className={`text-xs font-mono font-bold mt-0.5 flex items-center justify-end gap-0.5 ${isUp ? 'text-emerald-600' : 'text-rose-600'}`}>
-            {isUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+          <p className={`text-xs font-mono font-bold mt-0.5 flex items-center justify-end gap-0.5 ${!hasPx ? 'text-slate-400' : isUp ? 'text-up' : 'text-down'}`}>
+            {hasPx && (isUp ? <TrendingUp className="w-3 h-3" aria-hidden="true" /> : <TrendingDown className="w-3 h-3" aria-hidden="true" />)}
             {fmtChg(stock)}
           </p>
         </div>
       </div>
+      <div className="-mt-1"><RiskBadge stock={stock} version={version} /></div>
 
       <div className="grid grid-cols-3 gap-2 py-2 border-t border-b border-slate-100 text-center">
         <div>
@@ -346,13 +355,13 @@ const StockCard = ({
         </div>
         <div>
           <p className="text-[9px] text-slate-400 font-medium">KD趨勢</p>
-          <p className={`text-[10px] font-bold mt-0.5 ${stock.indicators.kd.k > stock.indicators.kd.d ? 'text-emerald-600' : 'text-rose-600'}`}>
+          <p className={`text-[10px] font-bold mt-0.5 ${stock.indicators.kd.k > stock.indicators.kd.d ? 'text-up' : 'text-down'}`}>
             {stock.indicators.kd.k > stock.indicators.kd.d ? '多頭 ↗' : '空頭 ↘'}
           </p>
         </div>
         <div>
           <p className="text-[9px] text-slate-400 font-medium">MACD能量</p>
-          <p className={`font-mono text-xs mt-0.5 ${stock.indicators.macd.hist >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+          <p className={`font-mono text-xs mt-0.5 ${stock.indicators.macd.hist >= 0 ? 'text-up' : 'text-down'}`}>
             {stock.indicators.macd.hist.toFixed(1)}
           </p>
         </div>
@@ -376,8 +385,9 @@ interface StockListProps {
   selectedStockId: string;
   onSelectStock: (id: string) => void;
   rulesCountMap: Record<string, number>;
-  onAddStock: (id: string, name: string) => void;
-  onBulkAdd?: (raw: string) => void;
+  /** 開啟共用「加入觀察」對話框 */
+  onRequestAdd: () => void;
+  /** 開啟共用「移除觀察」確認對話框 */
   onRemoveStock: (id: string) => void;
   onUpdateStockName?: (id: string, newName: string) => void;
   onResetStockName?: (id: string) => void;
@@ -390,8 +400,7 @@ export default function StockList({
   selectedStockId,
   onSelectStock,
   rulesCountMap,
-  onAddStock,
-  onBulkAdd,
+  onRequestAdd,
   onRemoveStock,
   onUpdateStockName,
   onResetStockName,
@@ -405,7 +414,7 @@ export default function StockList({
 
   // Filter stocks based on search and tab selections
   const filteredStocks = stocks.filter((stock) => {
-    const isObs = stock.isObserved !== false;
+    const isObs = stock.isObserved === true; // 只看觀察身分；純庫存不出現在自選觀察
     const matchesSearch = 
       stock.name.includes(searchQuery) || 
       stock.id.includes(searchQuery);
@@ -419,118 +428,58 @@ export default function StockList({
       return stock.etfDetails !== undefined && isObs;
     }
     if (activeTab === 'watch_only') {
-      return stock.shares === 0 && stock.etfDetails === undefined && isObs;
+      return stock.etfDetails === undefined && isObs;
     }
-    return isObs || stock.shares > 0;
+    return isObs;
   });
 
-  const handleAddSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCode.trim()) return;
-    const multi = /[\s,，、;；]/.test(newCode.trim());
-    if (multi && onBulkAdd) onBulkAdd(newCode);
-    else onAddStock(newCode.trim(), newName.trim()); // 名稱留空時由官方資料自動帶入
-    setNewCode('');
-    setNewName('');
-    setIsAddingOpen(false);
-  };
 
   return (
     <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm flex flex-col overflow-hidden">
       {/* Top action toolbar */}
       <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-base font-black text-slate-900 font-display">台股雷達板 ({stocks.filter(s => s.isObserved !== false).length}檔觀察)</h2>
-          <p className="text-xs text-slate-500">檢視技術指標診斷、CAN SLIM 綜合診斷與籌碼狀況概述</p>
+          <h2 className="text-base font-bold text-slate-900">自選觀察</h2>
+          <p className="text-xs text-slate-600">搜尋加入或移除自選；點選查看明細與圖表</p>
         </div>
 
-        {/* Search & Add Stock Autocomplete */}
-        <div className="flex gap-2 w-full md:w-80 shrink-0">
-          <StockSearchAutocomplete
-            observedIds={stocks.filter(s => s.isObserved !== false).map(s => s.id)}
-            onSelectStock={(id, name) => {
-              onAddStock(id, name);
-              onSelectStock(id);
-            }}
-            placeholder="搜尋代號或名稱 (如 2330, 台積電, 00940)..."
-          />
-
-          <button
-            onClick={() => setIsAddingOpen(!isAddingOpen)}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1 transition-all cursor-pointer shadow-sm shrink-0"
-          >
-            {isAddingOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-            手動新增
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onRequestAdd}
+          data-testid="btn-watch-add"
+          className="min-h-10 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm px-4 rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start md:self-auto"
+        >
+          <Plus aria-hidden="true" className="w-4 h-4" />
+          加入觀察
+        </button>
       </div>
 
-      {/* Slide-out or Dropdown Stock Addition Form */}
-      {isAddingOpen && (
-        <form onSubmit={handleAddSubmit} className="bg-slate-50 p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-3 items-end">
-          <div className="flex-1 space-y-1">
-            <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">代號（可一次輸入多檔，以空白或逗號分隔，如 2330 2317 00878）:</label>
-            <input
-              type="text"
-              required
-              placeholder="輸入股票代號..."
-              value={newCode}
-              onChange={(e) => setNewCode(e.target.value)}
-              className="w-full bg-white border border-slate-200 px-3 py-1.5 text-xs rounded-xl focus:outline-none focus:border-indigo-500 font-bold text-slate-700"
-            />
-          </div>
-          <div className="flex-1 space-y-1">
-            <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">名稱（選填，留空自動帶入）:</label>
-            <input
-              type="text"
-              placeholder="輸入股票名稱..."
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              className="w-full bg-white border border-slate-200 px-3 py-1.5 text-xs rounded-xl focus:outline-none focus:border-indigo-500 font-bold text-slate-700"
-            />
-          </div>
-          <button
-            type="submit"
-            className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-4 py-2.5 rounded-xl transition-all cursor-pointer shrink-0"
-          >
-            確定新增
-          </button>
-        </form>
-      )}
 
       {/* Filters (過濾器功能) */}
       <div className="px-4 border-b border-slate-100 bg-slate-50 flex overflow-x-auto gap-2 py-2 text-xs font-bold">
         <button
           onClick={() => setActiveTab('all')}
-          className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
+          className={`shrink-0 px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'all' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          (1) 全部顯示 ({stocks.filter(s => s.isObserved !== false || s.shares > 0).length})
+          全部 ({stocks.filter(s => s.isObserved !== false || s.shares > 0).length})
         </button>
         <button
           onClick={() => setActiveTab('watch_only')}
-          className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
+          className={`shrink-0 px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'watch_only' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          (2) 僅看觀察個股 ({stocks.filter(s => s.shares === 0 && s.etfDetails === undefined && s.isObserved !== false).length})
+          個股 ({stocks.filter(s => s.etfDetails === undefined && s.isObserved !== false).length})
         </button>
         <button
           onClick={() => setActiveTab('etf_only')}
-          className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
+          className={`shrink-0 px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'etf_only' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          (3) 僅看 ETF ({stocks.filter(s => s.etfDetails !== undefined && s.isObserved !== false).length})
-        </button>
-        <button
-          onClick={() => setActiveTab('owned_only')}
-          className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer ${
-            activeTab === 'owned_only' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          (4) 僅看持有股 ({stocks.filter(s => s.shares > 0).length})
+          ETF ({stocks.filter(s => s.etfDetails !== undefined && s.isObserved !== false).length})
         </button>
       </div>
 
@@ -582,14 +531,16 @@ export default function StockList({
                     onSelect={() => onSelectStock(stock.id)}
                     activeAlertsCount={rulesCountMap[stock.id] || 0}
                     onUpdateStockName={onUpdateStockName}
+                    version={officialVersion}
                   />
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
                       onRemoveStock(stock.id);
                     }}
-                    className="absolute top-2 right-2 text-slate-300 hover:text-rose-600 bg-white/80 p-1.5 rounded-full border border-slate-100 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shadow-xs"
-                    title="移除"
+                    className="absolute bottom-3 right-3 text-slate-500 hover:text-rose-700 bg-white p-1.5 rounded-lg border border-slate-200 cursor-pointer"
+                    title="從自選移除"
+                    aria-label={`從自選移除 ${stock.name}`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

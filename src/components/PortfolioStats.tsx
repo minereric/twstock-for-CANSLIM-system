@@ -6,6 +6,8 @@
 import React from 'react';
 import { TrendingUp, TrendingDown, DollarSign, Activity, Settings, RefreshCcw, Copy, Check, Play, Pause, ChevronRight, PieChart, ArrowUpRight, Sparkles } from 'lucide-react';
 import { Stock, MarketState } from '../types';
+import { fmtTaipei } from '../utils/safeTime';
+import { countsTowardValue } from '../utils/portfolioOps';
 
 interface PortfolioStatsProps {
   stocks: Stock[];
@@ -14,8 +16,6 @@ interface PortfolioStatsProps {
     source: string; liveCount: number; totalCount: number; lastSync: string | null; stale: boolean; marketOpen: boolean;
     official: { dataset: string; ran_at: string }[];
   };
-  onCopyAIPrompt: () => void;
-  isCopied: boolean;
   onSelectStock?: (id: string) => void;
   onNavigateToDashboard?: (id: string) => void;
 }
@@ -24,14 +24,12 @@ export default function PortfolioStats({
   stocks,
   market,
   dataStatus,
-  onCopyAIPrompt,
-  isCopied,
   onSelectStock,
   onNavigateToDashboard
 }: PortfolioStatsProps) {
   
   // Compute portfolio values
-  const portfolioStocks = stocks.filter(s => s.shares > 0);
+  const portfolioStocks = stocks.filter(countsTowardValue); // 清空（0 股）的列不計市值
   
   const totalCost = portfolioStocks.reduce((acc, s) => acc + (s.cost * s.shares), 0);
   const totalValue = portfolioStocks.reduce((acc, s) => acc + (s.price * s.shares), 0);
@@ -44,7 +42,7 @@ export default function PortfolioStats({
   return (
     <div className="space-y-4">
       {/* Top 3 KPI Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Portfolio Total Wealth */}
         <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm relative overflow-hidden flex flex-col justify-between">
           <div className="absolute top-0 right-0 p-3 text-slate-100 opacity-60">
@@ -59,7 +57,7 @@ export default function PortfolioStats({
           <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-400 font-medium">投入本金: NT$ {totalCost.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
             <span className={`font-mono font-black flex items-center gap-0.5 ${
-              totalPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              totalPnL >= 0 ? 'text-up' : 'text-down'
             }`}>
               {totalPnL >= 0 ? '+' : ''}{totalPnL.toLocaleString(undefined, { maximumFractionDigits: 0 })} ({totalPnLPct >= 0 ? '+' : ''}{totalPnLPct.toFixed(1)}%)
             </span>
@@ -92,40 +90,10 @@ export default function PortfolioStats({
           <div className="mt-2 pt-2 border-t border-slate-100 text-[10px] text-slate-400 leading-snug">
             {dataStatus.official.length === 0
               ? '官方基本面／籌碼資料尚未同步'
-              : dataStatus.official.map((o) => `${({ fundamentals: '基本面', chip: '集保', inst: '法人' } as Record<string, string>)[o.dataset] ?? o.dataset} ${new Date(o.ran_at).toLocaleDateString('zh-TW')}`).join('｜')}
+              : dataStatus.official.map((o) => `${({ fundamentals: '基本面', chip: '集保', inst: '法人' } as Record<string, string>)[o.dataset] ?? o.dataset} ${fmtTaipei(o.ran_at, { year: 'numeric', month: '2-digit', day: '2-digit' })}`).join('｜')}
           </div>
         </div>
 
-        {/* AI Joint Prompt Exporter */}
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm flex flex-col justify-between">
-          <div>
-            <p className="text-[10px] text-slate-400 font-black uppercase tracking-wider font-display">AI 專家決策協同</p>
-            <p className="text-[11px] text-slate-600 leading-normal mt-1.5 font-medium">
-              一鍵打包當前持股與觀察標的報價損益，貼給 AI 進行資產配置與 CAN SLIM 深度診斷！
-            </p>
-          </div>
-
-          <button
-            onClick={onCopyAIPrompt}
-            className={`w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl font-bold text-xs transition-all cursor-pointer shadow-sm ${
-              isCopied
-                ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/10'
-            }`}
-          >
-            {isCopied ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>已複製 JSON 數據！</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>一鍵複製給 AI 綜合分析</span>
-              </>
-            )}
-          </button>
-        </div>
       </div>
 
       {/* Portfolio Holdings Allocation & Live Quotes Radar Dashboard */}
@@ -243,7 +211,7 @@ export default function PortfolioStats({
                         NT$ {stock.price.toFixed(2)}
                       </span>
                       <span className={`text-[10px] font-bold font-mono inline-flex items-center ${
-                        stock.change >= 0 ? 'text-rose-600' : 'text-emerald-600'
+                        stock.change >= 0 ? 'text-up' : 'text-down'
                       }`}>
                         {stock.change >= 0 ? '▲' : '▼'}{Math.abs(stock.change).toFixed(2)}%
                       </span>
@@ -261,7 +229,7 @@ export default function PortfolioStats({
                     <div className="text-right">
                       <span className="text-[10px] text-slate-400 block font-medium">未實現損益</span>
                       <span className={`font-mono font-black text-[11px] ${
-                        isProfit ? 'text-emerald-600' : 'text-rose-600'
+                        isProfit ? 'text-up' : 'text-down'
                       }`}>
                         {isProfit ? '+' : ''}{pnl.toLocaleString(undefined, { maximumFractionDigits: 0 })}{' '}
                         ({isProfit ? '+' : ''}{pnlPct.toFixed(1)}%)

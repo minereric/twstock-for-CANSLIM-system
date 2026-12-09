@@ -4,7 +4,8 @@
  */
 
 import { computeCanSlim } from './canslim';
-import { getFundamental, getInstRows, getChipRows, getMarketCandles } from './officialStore';
+import { getFundamental, getInstRows, getChipRows, getMarketCandles, getTradingCalendar } from './officialStore';
+import { quoteFreshness, rankable } from './freshness';
 const nz = (v: number | null | undefined) => (v === null || v === undefined ? '—' : String(v));
 import { Stock, MarketState, GlobalIndex, SectorRotationItem, CycleRadarItem, RecentNewsItem, StockPriceMap, StockStrategy3Period, CanSlimDetails, ValuationModelType } from '../types';
 
@@ -100,13 +101,17 @@ export function computeCanSlimScores(stock: Stock, marketState: MarketState): Ca
     inst: getInstRows(stock.id),
     chip: getChipRows(stock.id),
     marketCandles: getMarketCandles(),
+    calendar: getTradingCalendar(),
   });
+  const rk = rankable(quoteFreshness(stock, Date.now(), getTradingCalendar()), r.reliable);
   return {
     cScore: r.c, aScore: r.a, nScore: r.n, sScore: r.s, lScore: r.l, iScore: r.i, mScore: r.m,
     totalScore: r.total, coverage: r.coverage, reliable: r.reliable, notes: r.notes,
     leaderStatus: r.leaderStatus,
     rs5d: r.rs5d, rs20d: r.rs20d, rs60d: r.rs60d,
     modelType: meta.model,
+    instStatus: r.instCheck.status, instReason: r.instCheck.reason,
+    rankable: rk.ok, rankBlockReason: rk.reason,
   };
 }
 
@@ -463,9 +468,10 @@ export function generateV32ReportMarkdown(
   }));
 
   const ownedStocks = enrichedStocks.filter(s => s.shares > 0);
-  const rel = (s: { canSlim: CanSlimDetails }) => (s.canSlim.reliable === false ? 0 : 1);
-  const leaders = enrichedStocks.filter(s => s.canSlim.leaderStatus === 'LEADER').sort((a, b) => rel(b) - rel(a) || b.canSlim.totalScore - a.canSlim.totalScore);
-  const top5Focus = enrichedStocks.filter(s => s.id !== '00632R').sort((a, b) => rel(b) - rel(a) || b.canSlim.totalScore - a.canSlim.totalScore).slice(0, 5);
+  // 排名只收「報價新鮮且資料足夠」的標的；過期或資料不足者不排名（另列原因）
+  const rankedPool = enrichedStocks.filter(s => s.canSlim.rankable !== false);
+  const leaders = rankedPool.filter(s => s.canSlim.leaderStatus === 'LEADER').sort((a, b) => b.canSlim.totalScore - a.canSlim.totalScore);
+  const top5Focus = rankedPool.filter(s => s.id !== '00632R').sort((a, b) => b.canSlim.totalScore - a.canSlim.totalScore).slice(0, 5);
   const avoidStocks = enrichedStocks.filter(s => s.priceMap.pullbackState === 'KNIFE_AVOID' || s.canSlim.totalScore < 60);
 
   const pxLabel = (id: string) => {
@@ -539,6 +545,7 @@ ${leaders.slice(0, 4).map(s => `
   * **所屬板塊**: ${STOCK_META_DICTIONARY[s.id]?.sector || '科技'}
   * **領先特徵**: CAN SLIM 評分頂尖，突破型放量上攻，為所屬族群最具定價權龍頭。
 `).join('\n')}
+${enrichedStocks.some(s => s.canSlim.rankable === false) ? `\n> 未納入排名（報價過期或資料不足）：${enrichedStocks.filter(s => s.canSlim.rankable === false).map(s => `${s.name}(${s.id}) ${s.canSlim.rankBlockReason ?? ''}`).join('、')}\n` : ''}
 
 ---
 

@@ -1,8 +1,97 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,100..900;1,100..900&family=Space+Grotesk:wght@300..700&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap');
 @import "tailwindcss";
 
+/*
+ * 交易觀測台主題
+ *  - 背景：暖灰白；文字：深墨藍；操作色：靛藍；待確認：琥珀
+ *  - 台股慣例：漲紅、跌綠（text-up / text-down），一律搭配正負號或文字，不只靠顏色
+ *  - 數字一律等寬對齊（tabular-nums）；以細線分區，減少陰影與漸層
+ * 透過覆寫 Tailwind 既有色票，讓既有元件不需逐一改 class 即可套用新主題。
+ */
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Space Grotesk", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+
+  /* 暖灰（沿用 slate 名稱，讓既有元件自動換色）；400 以上保持 ≥4.5:1 對比 */
+  --color-slate-50: #f6f4f0;
+  --color-slate-100: #eeebe5;
+  --color-slate-150: #e6e2db;
+  --color-slate-200: #ddd8cf;
+  --color-slate-300: #c3bdb2;
+  --color-slate-350: #a8a297;
+  --color-slate-400: #706c64;
+  --color-slate-500: #5d5a54;
+  --color-slate-600: #474641;
+  --color-slate-700: #2f3a4d;
+  --color-slate-800: #1f2b3f;
+  --color-slate-900: #152035;
+  --color-slate-950: #0e1626;
+
+  /* 靛藍操作色 */
+  --color-indigo-50: #eef0fa;
+  --color-indigo-100: #dde1f5;
+  --color-indigo-150: #ccd2f0;
+  --color-indigo-200: #bcc4ec;
+  --color-indigo-500: #4d5cc4;
+  --color-indigo-600: #3c4bb0;
+  --color-indigo-700: #313e94;
+
+  /* 台股漲跌 */
+  --color-up: #c62828;
+  --color-up-soft: #fbeaea;
+  --color-down: #17784a;
+  --color-down-soft: #e5f3eb;
+
+  /* 狀態：已確認（墨藍）／待核對（琥珀）／資料不足（灰） */
+  --color-confirmed: #1f2b3f;
+  --color-pending: #9a5b00;
+  --color-pending-soft: #fdf3e1;
+
+  /* 減少陰影、縮小圓角 */
+  --shadow-xs: 0 0 0 0 transparent;
+  --shadow-sm: 0 0 0 0 transparent;
+  --shadow-md: 0 1px 2px 0 rgb(21 32 53 / 0.06);
+  --shadow-lg: 0 2px 6px 0 rgb(21 32 53 / 0.08);
+  --shadow-xl: 0 4px 12px 0 rgb(21 32 53 / 0.10);
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.625rem;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    background: var(--color-slate-50);
+    color: var(--color-slate-900);
+    font-variant-numeric: tabular-nums;
+    overflow-x: clip;
+  }
+  /* 焦點清楚可見（鍵盤操作） */
+  :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 3px solid var(--color-indigo-600) !important;
+    outline-offset: 2px !important;
+  }
+  /* 觸控裝置：按鈕與輸入欄至少 40px 高，避免誤觸 */
+  @media (pointer: coarse) {
+    button, select, input:not([type="checkbox"]):not([type="radio"]), [role="tab"] {
+      min-height: 40px;
+    }
+    button {
+      min-width: 40px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer utilities {
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
 }

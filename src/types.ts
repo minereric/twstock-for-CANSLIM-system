@@ -86,7 +86,8 @@ export interface Stock {
   prevClose: number;
   volume: number;
   history: number[]; // rolling price history
-  candleHistory: Candle[]; // candlestick history
+  candleHistory: Candle[]; // candlestick history（含已套用的即時報價）
+  dailyCandles?: Candle[]; // 歷史日 K 原始資料（不含即時報價），走勢圖與均線／布林通道只用這份
   shares: number; // user owned shares (0 if not owned)
   cost: number; // user cost per share (0 if not owned)
   indicators: StockIndicator;
@@ -94,7 +95,11 @@ export interface Stock {
   isObserved?: boolean;
   isHolding?: boolean; // 是否在「庫存明細」(holdings 資料表有此列；股數 0 也算，除非按「移除」)
   quoteStatus?: 'loading' | 'live' | 'stale' | 'error';
-  quoteAsOf?: string;
+  quoteAsOf?: string; // 交易所／上游揭示的報價時間（ISO）；上游沒給就留空，絕不以抓取時間代替
+  quoteTimeSource?: 'exchange' | 'none'; // exchange＝時間來自上游行情；none＝上游未提供或無效
+  quotePriceBasis?: 'trade' | 'reference'; // trade＝成交價；reference＝尚無成交，以開盤／昨收等參考價暫代
+  quoteFetchedAt?: string; // 後端向上游抓取的時間（ISO），只供顯示，不參與新鮮度判斷
+  quoteReceivedAt?: number; // 前端收到這筆報價的時間（ms），作為該筆樣本當時是否合格的判斷基準
 }
 
 export type IndicatorType = 
@@ -232,6 +237,10 @@ export interface CanSlimDetails {
   rs20d: number | null;
   rs60d: number | null;
   modelType: ValuationModelType;
+  instStatus?: string; // 法人資料檢核狀態（complete / partial / stale …）
+  instReason?: string;
+  rankable?: boolean; // 報價新鮮且資料足夠，才可進排名
+  rankBlockReason?: string | null;
 }
 
 export interface ChipStatus {

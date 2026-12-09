@@ -1,6 +1,6 @@
 /**
  * 歷史日 K 線（Yahoo Finance v8 chart，免金鑰）
- * - range=1y / interval=1d（約 245 個交易日，足夠計算 MA60 季線、MA120 半年線、MACD、KD、RSI）
+ * - range=2y / interval=1d（約 490 個交易日：近 3 個月視窗內的年線 MA240 也有完整歷史可算；仍為免費來源）
  * - 上市 .TW → 上櫃 .TWO 依序嘗試
  * - 快取 30 分鐘；抓取失敗時沿用「最後一次成功」的資料，不產生任何假資料
  * 注意：Yahoo 為非官方公開端點，可能變動；價格為還原分割、未還原股利的原始 OHLC。
@@ -17,7 +17,7 @@ export interface Candle {
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const TTL_MS = 30 * 60 * 1000;
-const MAX_CANDLES = 260; // 約 1 年交易日：足以計算 MA120（半年線）與 MA240
+const MAX_CANDLES = 330; // 約 1.3 年交易日：近 3 個月視窗（約 63 日）＋年線 MA240 所需歷史
 const MIN_CANDLES = 35; // 不足以計算 MACD 時視為資料不足
 
 const cache = new Map<string, { at: number; candles: Candle[] }>();
@@ -33,7 +33,13 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const r2 = (n: number) => Number(n.toFixed(2));
 
 // 台灣沒有日光節約時間，固定 UTC+8
-const taipeiDate = (unixSec: number) => new Date((unixSec + 8 * 3600) * 1000).toISOString().slice(0, 10);
+// 時間戳超出 Date 可表示範圍（±8.64e15 ms）或非數值 → 視為缺值（null），不丟 RangeError
+const MAX_DATE_MS = 8.64e15;
+const taipeiDate = (unixSec: unknown): string | null => {
+  const ms = (Number(unixSec) + 8 * 3600) * 1000;
+  if (typeof unixSec !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return null;
+  return new Date(ms).toISOString().slice(0, 10);
+};
 
 export function parseYahooChart(json: any): Candle[] {
   const r = json?.chart?.result?.[0];
@@ -48,6 +54,7 @@ export function parseYahooChart(json: any): Candle[] {
     const high = finite(q.high?.[i]) ? q.high[i] : Math.max(open, close);
     const low = finite(q.low?.[i]) ? q.low[i] : Math.min(open, close);
     const date = taipeiDate(ts[i]);
+    if (!date) continue; // 時間戳缺漏或超出範圍
     const candle: Candle = {
       time: date,
       open: r2(open),
@@ -67,7 +74,7 @@ async function fetchOne(symbol: string): Promise<Candle[] | null> {
   for (const suffix of ['.TW', '.TWO']) {
     try {
       const res = await globalThis.fetch(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol + suffix)}?range=1y&interval=1d&includePrePost=false`,
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol + suffix)}?range=2y&interval=1d&includePrePost=false`,
         { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(8000) },
       );
       if (!res.ok) continue;
