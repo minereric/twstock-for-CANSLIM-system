@@ -118,15 +118,15 @@ const days = (k: number, end = '2026-11-27'): Candle[] => {
   return out;
 };
 const NOW = Date.parse('2026-11-27T15:00:00+08:00');
-const etf = (o: Partial<Stock> = {}): Stock => mk('00000', { price: 50, etfDetails: { category: '市值型', fundSize: 0, shareholders: 0, distributionFreq: '季配', annualizedYield: 0, constituents: [], dividends: [], estimatedNav: 49.9, discountPremium: 0.2, navUpdateTime: '20261127 13:30:00' }, ...o });
+const etf = (o: Partial<Stock> = {}): Stock => mk('00000', { price: 50, quoteStatus: 'live', quoteAsOf: '2026-11-27T13:30:00+08:00', quoteTimeSource: 'exchange', quotePriceBasis: 'trade', etfDetails: { category: '市值型', fundSize: 0, shareholders: 0, distributionFreq: '季配', annualizedYield: 0, constituents: [], dividends: [], estimatedNav: 49.9, discountPremium: 0.2, navUpdateTime: '20261127 13:30:00' }, ...o });
 await t('無淨值 → 折溢價資料不足（不顯示 0%）', () => {
   const s = etf(); s.etfDetails!.estimatedNav = 0; s.etfDetails!.discountPremium = 0;
-  const p = premiumSummary(s);
+  const p = premiumSummary(s, NOW);
   assert.equal(p.ok, false);
   assert.equal(p.value, null);
 });
 await t('有淨值 → 溢價 +0.20%，附截至時間', () => {
-  const p = premiumSummary(etf());
+  const p = premiumSummary(etf(), NOW);
   assert.deepEqual([p.ok, p.word, p.value, p.asOf], [true, '溢價', 0.2, '20261127 13:30:00']);
 });
 await t('位階：不足 20 個交易日 → 資料不足（不以現價代替均線）', () => {

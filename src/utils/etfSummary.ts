@@ -7,6 +7,14 @@
  */
 import type { Stock } from '../types';
 import { cleanDailyCandles } from './chartSeries';
+import { quoteFreshness, sessionOpen, MAX_INTRADAY_QUOTE_AGE_MS, MAX_FUTURE_SKEW_MS, type QuoteTimeFields } from './freshness';
+import { parseMs, safeTaipeiDate } from './safeTime';
+
+function navTimeInTaipei(value: string | null): number {
+  if (!value) return NaN;
+  const t = value.trim().replace(/^(\d{4})(\d{2})(\d{2})(?=[ T])/, '$1-$2-$3');
+  return parseMs(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(t) ? t.replace(' ', 'T') + '+08:00' : t);
+}
 
 export type ValuationMethod = 'yield' | 'pb' | 'pe' | 'dev';
 export const METHOD_LABEL: Record<ValuationMethod, string> = { yield: '殖利率估值法', pb: '淨值比估值法', pe: '本益比估值法', dev: '均線乖離估值法' };
@@ -35,12 +43,21 @@ export interface PremiumSummary {
   reason: string | null;
 }
 
-export function premiumSummary(s: Pick<Stock, 'price' | 'etfDetails'>): PremiumSummary {
+export function premiumSummary(s: QuoteTimeFields & Pick<Stock, 'etfDetails'>, now = Date.now()): PremiumSummary {
   const d = s.etfDetails;
   const nav = d?.estimatedNav;
   const v = d?.discountPremium;
   if (!d || !(typeof nav === 'number' && nav > 0)) return { ok: false, value: null, word: null, nav: null, asOf: d?.navUpdateTime ?? null, reason: '無官方預估淨值' };
-  if (!(s.price > 0)) return { ok: false, value: null, word: null, nav, asOf: d.navUpdateTime ?? null, reason: '無現價' };
+  const asOf = d.navUpdateTime ?? null;
+  const fresh = quoteFreshness(s, now);
+  if (!fresh.fresh) return { ok: false, value: null, word: null, nav, asOf, reason: fresh.reason };
+  const navMs = navTimeInTaipei(asOf);
+  const quoteMs = parseMs(s.quoteAsOf);
+  if (!Number.isFinite(navMs) || navMs > now + MAX_FUTURE_SKEW_MS ||
+      safeTaipeiDate(navMs) !== safeTaipeiDate(quoteMs) ||
+      (sessionOpen(now) && Math.abs(quoteMs - navMs) > MAX_INTRADAY_QUOTE_AGE_MS)) {
+    return { ok: false, value: null, word: null, nav, asOf, reason: '淨值與報價時間未對齊或待查' };
+  }
   if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, value: null, word: null, nav, asOf: d.navUpdateTime ?? null, reason: '折溢價缺值' };
   return { ok: true, value: v, word: v > 0 ? '溢價' : v < 0 ? '折價' : '平價', nav, asOf: d.navUpdateTime ?? null, reason: null };
 }
@@ -58,7 +75,7 @@ export interface PositionSummary {
   reason: string | null;
 }
 
-export function positionSummary(s: Pick<Stock, 'price' | 'dailyCandles' | 'etfDetails'>, now: number = Date.now()): PositionSummary {
+export function positionSummary(s: QuoteTimeFields & Pick<Stock, 'dailyCandles' | 'etfDetails'>, now: number = Date.now()): PositionSummary {
   const method = starredMethodFor(s.etfDetails?.category);
   const { candles } = cleanDailyCandles(s.dailyCandles, now);
   const base = { method, ma20: null, low: null, high: null, band: null, windowStart: null, windowEnd: candles.at(-1)?.time ?? null, days: candles.length } as const;
@@ -70,8 +87,9 @@ export function positionSummary(s: Pick<Stock, 'price' | 'dailyCandles' | 'etfDe
   const r1 = (x: number) => Math.round(x * 10) / 10;
   const low = r1(ma20 * METHOD_BAND[method].low);
   const high = r1(ma20 * METHOD_BAND[method].high);
-  if (!(s.price > 0)) {
-    return { ...base, ok: false, ma20: Math.round(ma20 * 100) / 100, low, high, windowStart: win[0].time, reason: '無現價，無法判斷位階' };
+  const fresh = quoteFreshness(s, now);
+  if (!fresh.fresh) {
+    return { ...base, ok: false, ma20: Math.round(ma20 * 100) / 100, low, high, windowStart: win[0].time, reason: fresh.reason };
   }
   const band = s.price <= low ? '偏低' : s.price >= high ? '偏高' : '區間內';
   return { ok: true, method, ma20: Math.round(ma20 * 100) / 100, low, high, band, windowStart: win[0].time, windowEnd: win.at(-1)!.time, days: candles.length, reason: null };

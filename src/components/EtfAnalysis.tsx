@@ -240,7 +240,7 @@ export default function EtfAnalysis({
 
     // 基準：近 20 個交易日日 K 收盤平均（只用歷史日 K）；不足 20 日 → 資料不足，不以現價代替
     const pos = positionSummary(stock);
-    if (pos.ma20 === null) {
+    if (!pos.ok || pos.ma20 === null) {
       const NA = NaN;
       return {
         insufficient: true as const, reason: pos.reason,

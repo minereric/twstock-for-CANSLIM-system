@@ -9,6 +9,7 @@ import { fmtTaipei, parseMs, safeIso, safeTaipeiDate } from '../src/utils/safeTi
 import { normalizeLiveQuote } from '../src/services/marketClient';
 import { safeIsoFromMs, twseQuoteTime, yahooQuoteTime } from '../supabase/functions/_shared/quote-time';
 import { parseYahooChart } from '../supabase/functions/_shared/history';
+import { premiumSummary, positionSummary } from '../src/utils/etfSummary';
 import type { Candle } from '../src/types';
 
 let n = 0;
@@ -146,6 +147,30 @@ t('前端：極端 asOf 不丟錯，視為缺少報價時間', () => {
   assert.equal(quoteFreshness({ price: 10, quoteStatus: 'live', quoteAsOf: '+275760-09-13T00:00:00.000Z', quoteTimeSource: 'exchange' }, TPE('2026-11-27T11:00:00')).fresh, false);
   assert.doesNotThrow(() => cleanDailyCandles(mk(['2026-11-26']), Infinity));
   assert.doesNotThrow(() => cleanDailyCandles(mk(['2026-11-26']), 1e20));
+});
+
+
+t('日 K 日期必須存在：排除 11/31、平年 2/29 及 2/30，閏年 2/29 可用', () => {
+  const r = cleanDailyCandles(mk(['2026-11-31', '2025-02-29', '2024-02-30', '2024-02-29']), TPE('2026-12-09T11:00:00'));
+  assert.deepEqual(r.candles.map(c => c.time), ['2024-02-29']);
+  assert.equal(r.invalid, 3);
+});
+
+t('ETF 合格報價始可顯示位階；斷線或舊行情不得續顯當前位階及折溢價', () => {
+  const now = TPE('2026-12-09T11:00:00');
+  const nav = { ...makeSkeletonStock({ id: '0050', name: 'ETF' }).etfDetails!, estimatedNav: 99, discountPremium: 1.01, navUpdateTime: '2026-12-09 10:59:40' };
+  const live = { price: 100, quoteStatus: 'live' as const, quoteAsOf: '2026-12-09T10:59:50+08:00', quoteTimeSource: 'exchange' as const,
+    quotePriceBasis: 'trade' as const, dailyCandles: mk(weekdays('2026-12-08', 20), () => 100), etfDetails: nav };
+  assert.equal(positionSummary(live, now).band, '區間內');
+  assert.equal(premiumSummary(live, now).word, '溢價');
+  for (const bad of [{ ...live, quoteStatus: 'stale' as const }, { ...live, quoteStatus: 'error' as const }, { ...live, quoteAsOf: '2026-12-08T13:30:00+08:00' }]) {
+    assert.equal(positionSummary(bad, now).ok, false);
+    assert.equal(positionSummary(bad, now).band, null);
+    assert.equal(premiumSummary(bad, now).ok, false);
+  }
+  for (const navUpdateTime of ['2026-12-08 13:30:00', '2026-12-09 13:30:00', '2026-12-09 09:30:00', undefined]) {
+    assert.equal(premiumSummary({ ...live, etfDetails: { ...nav, navUpdateTime } }, now).ok, false);
+  }
 });
 
 console.log(`chart-series.test.ts: 全部通過（${n}）`);

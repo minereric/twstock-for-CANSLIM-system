@@ -11,6 +11,12 @@ import { taipeiDate, taipeiMinutes } from './tradingCalendar';
 export const SESSION_CLOSE_MINUTES = 13 * 60 + 35;
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
+function isCalendarDay(s: string): boolean {
+  if (!ISO.test(s)) return false;
+  const dt = new Date(s + 'T00:00:00Z');
+  return Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === s;
+}
+
 export interface CleanReport {
   candles: Candle[];
   invalid: number; // 日期或收盤價無效
@@ -28,7 +34,7 @@ export function cleanDailyCandles(input: Candle[] | null | undefined, now: numbe
   let duplicates = 0;
   let prev = '';
   for (const c of input ?? []) {
-    if (!c || typeof c.time !== 'string' || !ISO.test(c.time) || !Number.isFinite(c.close) || !(c.close > 0)) { invalid++; continue; }
+    if (!c || typeof c.time !== 'string' || !isCalendarDay(c.time) || !Number.isFinite(c.close) || !(c.close > 0)) { invalid++; continue; }
     if (prev && c.time < prev) reordered = true;
     prev = c.time;
     if (today && c.time > today) { future++; continue; }

@@ -118,6 +118,7 @@ export async function fetchQuotes(symbols: string[]): Promise<QuotesResponse> {
   const now = Date.now();
   const stale = sc === 'stale';
   const asOf = new Date(stale ? now - 3 * 24 * 3600e3 : now).toISOString();
+  const quoteTaipei = new Date(Date.parse(asOf) + 8 * 3600e3).toISOString();
   const quotes: QuotesResponse['quotes'] = {};
   for (const id of symbols) {
     const spec = specOf(id);
@@ -128,7 +129,7 @@ export async function fetchQuotes(symbols: string[]): Promise<QuotesResponse> {
       symbol: id, price: last.close, change: r2(last.close - prev.close), changePercent: r2(((last.close - prev.close) / prev.close) * 100),
       prevClose: prev.close, volume: last.volume, open: last.open, high: last.high, low: last.low,
       isLive: !stale, source: stale ? '合成（沿用前次）' : '合成資料', asOf, timeSource: 'exchange', priceBasis: 'trade', fetchedAt: new Date(now).toISOString(),
-      etf: spec.etf ? { kind: 'standard', nav: r2(last.close * 0.998), prevNav: r2(prev.close * 0.998), navChange: r2((last.close - prev.close) * 0.998), navChangePercent: r2(((last.close - prev.close) / prev.close) * 100), navSpread: r2(last.close * 0.002), discountPremium: 0.2, date: taipeiDate(now), time: '13:30:00' } : undefined,
+      etf: spec.etf ? { kind: 'standard', nav: r2(last.close * 0.998), prevNav: r2(prev.close * 0.998), navChange: r2((last.close - prev.close) * 0.998), navChangePercent: r2(((last.close - prev.close) / prev.close) * 100), navSpread: r2(last.close * 0.002), discountPremium: 0.2, date: quoteTaipei.slice(0, 10), time: quoteTaipei.slice(11, 19) } : undefined,
     };
   }
   const twPrev = 21850.4, twNow = stale ? twPrev : 21992.7;
