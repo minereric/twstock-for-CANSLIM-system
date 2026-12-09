@@ -11,25 +11,8 @@ import type { ChipRow, Fundamental, InstRow, RiskTag, RiskTagKind } from '../uti
 import { lastTradingDayOnOrBefore, requiredLatestInstDate, taipeiDate, tradingDaysEndingAt, type TradingCalendar } from '../utils/tradingCalendar';
 import type { EtfListItem, QuotesResponse, StockInfo } from '../services/marketClient';
 
-export type PreviewScenario = 'normal' | 'empty' | 'stale' | 'quote_down' | 'history_down';
-export const PREVIEW_SCENARIOS: { id: PreviewScenario; label: string }[] = [
-  { id: 'normal', label: '正常載入' },
-  { id: 'empty', label: '空清單' },
-  { id: 'stale', label: '報價／法人過期' },
-  { id: 'quote_down', label: '報價來源斷線' },
-  { id: 'history_down', label: '日K來源斷線' },
-];
-export const PREVIEW_SCENARIO_KEY = 'tw_preview_scenario';
-
-export function currentScenario(): PreviewScenario {
-  try {
-    const q = new URLSearchParams(location.search).get('scenario');
-    const s = (q || sessionStorage.getItem(PREVIEW_SCENARIO_KEY) || 'normal') as PreviewScenario;
-    return PREVIEW_SCENARIOS.some((x) => x.id === s) ? s : 'normal';
-  } catch {
-    return 'normal';
-  }
-}
+import { currentScenario } from './scenarios';
+export { currentScenario, PREVIEW_SCENARIOS, PREVIEW_SCENARIO_KEY, type PreviewScenario } from './scenarios';
 
 /* ---------------- 合成標的 ---------------- */
 interface Spec { id: string; name: string; market: 'TWSE' | 'TPEx' | null; base: number; drift: number; etf?: boolean; industry?: string }
@@ -105,7 +88,7 @@ function db(): Mem {
   if (!mem) {
     const empty = currentScenario() === 'empty';
     mem = {
-      watch: empty ? [] : START_WATCH.map((id) => ({ stock_id: id, custom_name: null, note: null })),
+      watch: empty ? [] : START_WATCH.map((id) => ({ stock_id: id, custom_name: specOf(id)?.name ?? null, note: null })),
       holdings: empty ? [] : START_HOLD.map((h) => ({ ...h })),
       tags: [
         { stock_id: 'D103', tag: 'china_expansion', enabled: true, note: '樣本標籤：產能競爭', user_id: null },

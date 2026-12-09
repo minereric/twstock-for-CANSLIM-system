@@ -292,8 +292,8 @@ export default function NotificationCenter({
                                 </span>
                                 <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono font-black ${
                                   isBullish 
-                                    ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' 
-                                    : 'bg-rose-50 text-rose-600 border border-rose-100'
+                                    ? 'bg-up-soft text-up border border-up-soft' 
+                                    : 'bg-down-soft text-down border border-down-soft'
                                 }`}>
                                   {isBullish ? '多方警報' : '空方警報'}
                                 </span>

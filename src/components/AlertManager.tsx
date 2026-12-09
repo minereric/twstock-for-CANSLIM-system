@@ -219,7 +219,7 @@ export default function AlertManager({
           </div>
           <button
             type="submit"
-            className="flex items-center justify-center gap-1.5 px-4 py-2 bg-gradient-to-r from-rose-600 to-amber-600 hover:opacity-95 text-white font-bold rounded-lg text-xs shadow-md shadow-rose-500/10 transition-all cursor-pointer"
+            className="flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-xs shadow-md shadow-rose-500/10 transition-all cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>建立警示條件</span>

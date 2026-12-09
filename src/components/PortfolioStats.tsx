@@ -59,7 +59,7 @@ export default function PortfolioStats({
           <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-400 font-medium">投入本金: NT$ {totalCost.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
             <span className={`font-mono font-black flex items-center gap-0.5 ${
-              totalPnL >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              totalPnL >= 0 ? 'text-up' : 'text-down'
             }`}>
               {totalPnL >= 0 ? '+' : ''}{totalPnL.toLocaleString(undefined, { maximumFractionDigits: 0 })} ({totalPnLPct >= 0 ? '+' : ''}{totalPnLPct.toFixed(1)}%)
             </span>
@@ -243,7 +243,7 @@ export default function PortfolioStats({
                         NT$ {stock.price.toFixed(2)}
                       </span>
                       <span className={`text-[10px] font-bold font-mono inline-flex items-center ${
-                        stock.change >= 0 ? 'text-rose-600' : 'text-emerald-600'
+                        stock.change >= 0 ? 'text-up' : 'text-down'
                       }`}>
                         {stock.change >= 0 ? '▲' : '▼'}{Math.abs(stock.change).toFixed(2)}%
                       </span>
@@ -261,7 +261,7 @@ export default function PortfolioStats({
                     <div className="text-right">
                       <span className="text-[10px] text-slate-400 block font-medium">未實現損益</span>
                       <span className={`font-mono font-black text-[11px] ${
-                        isProfit ? 'text-emerald-600' : 'text-rose-600'
+                        isProfit ? 'text-up' : 'text-down'
                       }`}>
                         {isProfit ? '+' : ''}{pnl.toLocaleString(undefined, { maximumFractionDigits: 0 })}{' '}
                         ({isProfit ? '+' : ''}{pnlPct.toFixed(1)}%)

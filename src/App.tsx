@@ -6,8 +6,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { computeIndicators, applyQuote, makeSkeletonStock, DEFAULT_PORTFOLIO } from './utils/stockUtils';
 import type { RiskTagKind } from './utils/riskEngine';
-import { fetchQuotes, fetchHistory, fetchInfo, loadPortfolio, saveWatch, removeWatch, saveHoldings, removeHolding, loadOfficial, loadSyncStatus, setUserTag, deleteUserTag } from './services/data';
-import { setOfficialData, setMarketCandles } from './utils/officialStore';
+import { fetchQuotes, fetchHistory, fetchInfo, loadPortfolio, saveWatch, removeWatch, saveHoldings, removeHolding, loadOfficial, loadSyncStatus, setUserTag, deleteUserTag, fetchTradingCalendar } from './services/data';
+import { setOfficialData, setMarketCandles, setTradingCalendar, getTradingCalendar } from './utils/officialStore';
+import type { TradingCalendar } from './utils/tradingCalendar';
+import { shouldEvaluateAlerts } from './utils/alertGate';
+import { isPreviewMode } from './services/mode';
+import MarketStatusBar from './components/MarketStatusBar';
+import AlertDigest from './components/AlertDigest';
+import HoldingsRiskList from './components/HoldingsRiskList';
+import PreviewBar from './components/PreviewBar';
 import { isMarketOpen } from './utils/marketHours';
 import { exportPortfolioXlsx } from './utils/exportPortfolio';
 import { Stock, Candle, AlertRule, AlertLog, MarketState, IndicatorType, AlertCondition, GlobalIndex } from './types';
@@ -25,6 +32,7 @@ import { generateV32MasterPromptWithJson } from './utils/aiDecisionEngine';
 
 // Pre-populate some standard Taiwan stock monitoring rules
 const defaultRules = (stocks: Stock[]): AlertRule[] => {
+  if (isPreviewMode()) return []; // 預覽不建立指向真實代號的預設規則
   const tsmc = stocks.find(s => s.id === '2330');
   const qunchuang = stocks.find(s => s.id === '3481');
   const foxconn = stocks.find(s => s.id === '2317');
@@ -98,6 +106,14 @@ function ConfirmButton({ label, confirmLabel, onConfirm, danger, title }: { labe
   );
 }
 
+/** 瀏覽器暫存：預覽模式完全不讀寫（避免讀到真實庫存快取，也不把樣本寫進正式快取） */
+const PREVIEW = isPreviewMode();
+const store = {
+  get: (k: string) => (PREVIEW ? null : localStorage.getItem(k)),
+  set: (k: string, v: string) => { if (!PREVIEW) localStorage.setItem(k, v); },
+  remove: (k: string) => { if (!PREVIEW) localStorage.removeItem(k); },
+};
+
 export default function App() {
   const [stocks, setStocks] = useState<Stock[]>([]);
   const [selectedStockId, setSelectedStockId] = useState<string>('2330'); // Default to TSMC
@@ -124,7 +140,10 @@ export default function App() {
   const [bootState, setBootState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [bootError, setBootError] = useState<string>('');
   const [officialStatus, setOfficialStatus] = useState<{ dataset: string; ran_at: string }[]>([]);
-  const [officialVersion, setOfficialVersion] = useState(0); // 官方資料或歷史 K 線更新時遞增，觸發風險／CAN SLIM 重算
+  const [officialVersion, setOfficialVersion] = useState(0);
+  const [calendar, setCalendar] = useState<TradingCalendar | null>(null);
+  const [quoteAsOf, setQuoteAsOf] = useState<string | null>(null);
+  const [homeTab, setHomeTab] = useState<'holdings' | 'watch'>('holdings'); // 官方資料或歷史 K 線更新時遞增，觸發風險／CAN SLIM 重算
 
   const stocksRef = useRef<Stock[]>([]);
   stocksRef.current = stocks;
@@ -137,15 +156,17 @@ export default function App() {
     setToast({ id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, message, type });
 
   /** 取得最新報價並合併進各股（同一天更新最後一根 K，新交易日新增一根）。自動輪詢與「更新報價」按鈕共用。 */
-  const syncStockPrices = async () => {
+  const syncStockPrices = async (idsOverride?: string[]) => {
     if (syncInFlight.current) return;
-    const ids = stocksRef.current.map(s => s.id).filter(Boolean);
+    const ids = (idsOverride ?? stocksRef.current.map(s => s.id)).filter(Boolean);
     if (ids.length === 0) return;
     syncInFlight.current = true;
     setIsSyncing(true);
     try {
       const r = await fetchQuotes(ids);
       setSyncSource(r.source || 'TWSE');
+      const times = Object.values(r.quotes).map(q => q.asOf).filter((x): x is string => !!x).sort();
+      setQuoteAsOf(times.length ? times[times.length - 1] : null);
       setLastSyncTime(new Date().toLocaleTimeString('zh-TW', { hour12: false }));
       setQuoteMeta({ liveCount: r.liveCount, totalCount: r.totalCount, stale: r.liveCount < r.totalCount });
       setSyncError(null);
@@ -163,6 +184,8 @@ export default function App() {
     } catch (err) {
       console.error('Failed to sync quotes:', err);
       setSyncError(err instanceof Error ? err.message : '報價更新失敗');
+      // 報價來源斷線：既有報價一律降為「非即時」，不再當成最新價（不進排名、不觸發警報）
+      setStocks(cur => cur.map(s => s.quoteStatus === 'live' ? { ...s, quoteStatus: 'stale' } : s));
       setQuoteMeta(m => ({ ...m, stale: true }));
     } finally {
       syncInFlight.current = false;
@@ -206,8 +229,8 @@ export default function App() {
     let watch: { stock_id: string; custom_name: string | null; note: string | null }[] = [];
     let holdings: { stock_id: string; shares: number; cost: number }[] = [];
     try {
-      const raw = localStorage.getItem('tw_stock_obs_stocks');
-      const names: Record<string, string> = JSON.parse(localStorage.getItem('tw_stock_custom_names') || '{}');
+      const raw = store.get('tw_stock_obs_stocks');
+      const names: Record<string, string> = JSON.parse(store.get('tw_stock_custom_names') || '{}');
       if (raw) {
         const old: Stock[] = JSON.parse(raw);
         watch = old.filter(o => o.isObserved !== false || o.shares > 0).map(o => ({ stock_id: o.id, custom_name: names[o.id] ?? o.customName ?? null, note: null }));
@@ -228,11 +251,11 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const rawRules = localStorage.getItem('tw_stock_obs_rules');
-        const rawLogs = localStorage.getItem('tw_stock_obs_logs');
+        const rawRules = store.get('tw_stock_obs_rules');
+        const rawLogs = store.get('tw_stock_obs_logs');
         let nameMap: Record<string, string> = {};
         try {
-          const slim = localStorage.getItem('tw_stock_obs_slim');
+          const slim = store.get('tw_stock_obs_slim');
           if (slim) {
             const arr = JSON.parse(slim) as { id: string; name: string; shares: number; cost: number; isHolding: boolean; isObserved: boolean; customName?: string }[];
             if (arr.length) setStocks(arr.map(a => makeSkeletonStock(a)));
@@ -240,12 +263,13 @@ export default function App() {
         } catch { /* ignore */ }
 
         let { watch, holdings } = await loadPortfolio();
-        if (watch.length === 0 && holdings.length === 0) {
+        // 預覽模式的空清單就是空清單：不匯入內建預設持股，也不讀瀏覽器舊資料
+        if (watch.length === 0 && holdings.length === 0 && !PREVIEW) {
           ({ watch, holdings } = await seedPortfolio());
           notify('已將你的觀察清單與庫存匯入資料庫（之後以資料庫為準，可跨裝置使用）。', 'buy');
         }
-        localStorage.setItem('tw_stock_obs_dbsynced', '1');
-        localStorage.removeItem('tw_stock_obs_stocks');
+        store.set('tw_stock_obs_dbsynced', '1');
+        store.remove('tw_stock_obs_stocks');
         if (cancelled) return;
 
         const ids = Array.from(new Set([...watch.map(w => w.stock_id), ...holdings.map(h => h.stock_id)]));
@@ -271,9 +295,13 @@ export default function App() {
         const histIds = Array.from(new Set([...ids, '0050']));
         const histPromise = loadHistoryFor(histIds).catch(e => console.warn('歷史 K 線載入失敗：', e));
         refreshOfficial(ids);
+        // 官方交易日曆（法人十日檢核用）；取不到就維持 null → 法人分數降級為「日曆待確認」
+        fetchTradingCalendar().then(c => { setTradingCalendar(c); setCalendar(c); setOfficialVersion(v => v + 1); }).catch(() => setTradingCalendar(null));
         // 報價最快：先出價格，歷史 K 線稍後補上
         await new Promise(r => setTimeout(r, 0));
-        await syncStockPrices();
+        stocksRef.current = initial; // 讓首次報價請求一定帶到完整清單（state 尚未重繪）
+        if (!initial.some(x => x.id === selectedStockId) && initial.length) setSelectedStockId((initial.find(x => x.isHolding) ?? initial[0]).id);
+        await syncStockPrices(ids);
         if (cancelled) return;
         setBootState('ready');
         await histPromise;
@@ -292,14 +320,14 @@ export default function App() {
   useEffect(() => {
     if (stocks.length === 0) return;
     try {
-      localStorage.setItem('tw_stock_obs_slim', JSON.stringify(stocks.map(s => ({
+      store.set('tw_stock_obs_slim', JSON.stringify(stocks.map(s => ({
         id: s.id, name: s.name, shares: s.shares, cost: s.cost, isHolding: !!s.isHolding, isObserved: s.isObserved !== false, customName: s.customName,
       }))));
     } catch { /* ignore */ }
   }, [stocks]);
 
-  useEffect(() => { if (bootState === 'ready') localStorage.setItem('tw_stock_obs_rules', JSON.stringify(rules)); }, [rules, bootState]);
-  useEffect(() => { if (bootState === 'ready') localStorage.setItem('tw_stock_obs_logs', JSON.stringify(logs)); }, [logs, bootState]);
+  useEffect(() => { if (bootState === 'ready') store.set('tw_stock_obs_rules', JSON.stringify(rules)); }, [rules, bootState]);
+  useEffect(() => { if (bootState === 'ready') store.set('tw_stock_obs_logs', JSON.stringify(logs)); }, [logs, bootState]);
 
   // 自動更新：盤中每 10 秒、休市每 5 分鐘；分頁隱藏時暫停，回到分頁立即更新一次
   useEffect(() => {
@@ -326,6 +354,8 @@ export default function App() {
     stocks.forEach(ns => {
       const os = prev.find(p => p.id === ns.id);
       if (!os || os.price <= 0 || ns.price <= 0 || os.price === ns.price) return;
+      // 只有新鮮的即時報價才比較；過期／沿用前次的報價不觸發正式警報
+      if (!shouldEvaluateAlerts(os, ns, Date.now(), getTradingCalendar()).ok) return;
       rulesRef.current.filter(r => r.stockId === ns.id && r.isActive).forEach(rule => {
         if (evaluateRule(rule, os, ns)) {
           triggered.push({
@@ -341,8 +371,8 @@ export default function App() {
       const t = triggered[0];
       setLogs(l => [...triggered, ...l]);
       const up = t.condition === 'gt' || t.condition === 'cross_up';
-      playAlertSound(up ? 'buy' : 'sell');
-      triggerBrowserNotification('台灣股市觀察警示', `台股警報: ${t.stockName}(${t.stockId}) 已${up ? '向上突破' : '跌破'}設定值！當前數值: ${t.currentValue}`);
+      if (!PREVIEW) playAlertSound(up ? 'buy' : 'sell'); // 預覽模式不發出音效與瀏覽器通知
+      if (!PREVIEW) triggerBrowserNotification('台灣股市觀察警示', `台股警報: ${t.stockName}(${t.stockId}) 已${up ? '向上突破' : '跌破'}設定值！當前數值: ${t.currentValue}`);
       notify(`${t.stockName} (${t.stockId}) 觸發指標警示！`, up ? 'buy' : 'sell');
     }
   }, [stocks]);
@@ -791,9 +821,11 @@ export default function App() {
 
   if (bootState !== 'ready') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6 text-center">
+      <div className="min-h-screen flex flex-col bg-slate-50">
+        {PREVIEW && <PreviewBar />}
+        <div className="flex-1 flex items-center justify-center p-6 text-center">
         {bootState === 'loading' ? (
-          <span className="text-sm text-slate-400">正在載入您的觀察清單與庫存…</span>
+          <span role="status" className="text-sm text-slate-600">正在載入觀察清單與庫存…</span>
         ) : (
           <div className="max-w-sm space-y-3">
             <p className="text-sm font-bold text-rose-600">資料載入失敗</p>
@@ -802,197 +834,129 @@ export default function App() {
             <button onClick={() => window.location.reload()} className="px-4 py-2 bg-indigo-600 text-white text-xs font-black rounded-xl cursor-pointer">重新載入</button>
           </div>
         )}
+        </div>
       </div>
     );
   }
 
+  const holdingCount = stocks.filter(s => s.isHolding).length;
+  const watchCount = stocks.filter(s => s.isObserved !== false).length;
+  const selectFromHome = (id: string) => {
+    setSelectedStockId(id);
+    const st = stocksRef.current.find(x => x.id === id);
+    if (st) setHomeTab(st.isHolding ? 'holdings' : 'watch');
+    // 手機：選取後捲到明細
+    if (window.innerWidth < 1024) setTimeout(() => document.getElementById('detail-sec')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  };
+  const NAV: { id: typeof currentView; label: string; icon: React.ReactNode }[] = [
+    { id: 'dashboard', label: '觀測台', icon: <LayoutDashboard className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'inventory', label: '庫存管理', icon: <Briefcase className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'etf', label: 'ETF', icon: <TrendingUp className="w-4 h-4" aria-hidden="true" /> },
+  ];
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans antialiased pb-12 selection:bg-indigo-100 selection:text-indigo-900">
-      
-      {/* Dynamic Header */}
-      <header className="bg-white border-b border-slate-200/80 sticky top-0 z-30 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-600/10 border border-indigo-500/20">
-              <Zap className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <h1 className="text-sm font-black tracking-tight text-slate-900 flex items-center gap-2 font-display">
-                <span>台股智慧觀察與即時警示系統</span>
-                <span className="text-[10px] bg-indigo-50 text-indigo-600 border border-indigo-100 px-1.5 py-0.5 rounded font-black font-mono">
-                  PRO v2.0
-                </span>
-              </h1>
-              <p className="text-[10px] text-slate-500 mt-0.5">整合 KD, RSI, MACD 量能與 CAN SLIM 多空突破雷達</p>
-            </div>
-          </div>
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans antialiased pb-12 selection:bg-indigo-100 selection:text-indigo-900">
+      {PREVIEW && <PreviewBar />}
 
-          <div className="flex items-center gap-3">
-            {/* TWSE / Yahoo Finance Status Indicator */}
-            <div className="hidden md:flex flex-col items-end text-right">
-              <div className="flex items-center gap-1.5 text-[10px] font-bold">
-                <span className={`h-1.5 w-1.5 rounded-full ${syncSource.includes('Yahoo') || syncSource.includes('TWSE') || syncSource.includes('API') ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`} />
-                <span className="text-slate-500">數據來源: </span>
-                <span className={syncSource.includes('Yahoo') || syncSource.includes('TWSE') || syncSource.includes('API') ? 'text-emerald-600 font-black' : 'text-amber-600 font-black'}>{syncSource}</span>
-              </div>
-              {lastSyncTime && (
-                <span className="text-[9px] text-slate-400 font-mono mt-0.5">最後更新: {lastSyncTime}</span>
-              )}
-            </div>
-
-            {/* Sync Button */}
-            <button
-              onClick={() => syncStockPrices()}
-              disabled={isSyncing}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border transition-all cursor-pointer shadow-sm ${
-                isSyncing 
-                  ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed' 
-                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-150 active:scale-95'
-              }`}
-              title="與 Yahoo Finance 同步全球指數與即時股價"
-            >
-              <Activity className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-indigo-500' : 'text-indigo-600'}`} />
-              <span>{isSyncing ? '同步中...' : '更新報價'}</span>
-            </button>
-
-            {/* Notification Drawer */}
-            <NotificationCenter
-              logs={logs}
-              onMarkAsRead={handleMarkAsRead}
-              onMarkAllAsRead={handleMarkAllAsRead}
-              onClearLogs={handleClearLogs}
-            />
-          </div>
+      {/* 頁首：名稱、導覽、通知 */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center gap-3 sm:gap-6">
+          <h1 className="text-base font-bold text-slate-900 whitespace-nowrap">
+            交易觀測台<span className="hidden sm:inline text-xs font-normal text-slate-500 ml-2">台股觀察與警報</span>
+          </h1>
+          <nav aria-label="主要頁面" className="flex-1 min-w-0">
+            <ul className="flex gap-1">
+              {NAV.map(n => (
+                <li key={n.id}>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentView(n.id)}
+                    aria-current={currentView === n.id ? 'page' : undefined}
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-sm font-bold whitespace-nowrap cursor-pointer ${
+                      currentView === n.id ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="hidden sm:inline">{n.icon}</span>{n.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <NotificationCenter
+            logs={logs}
+            onMarkAsRead={handleMarkAsRead}
+            onMarkAllAsRead={handleMarkAllAsRead}
+            onClearLogs={handleClearLogs}
+          />
         </div>
       </header>
 
-      {/* Navigation Tabs (切換儀表板、庫存股分析、ETF分析三個獨立頁面) */}
-      <div className="bg-white border-b border-slate-200 sticky top-[73px] z-20 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex space-x-6 sm:space-x-8">
-          <button
-            onClick={() => setCurrentView('dashboard')}
-            className={`py-4 px-1 border-b-2 font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer ${
-              currentView === 'dashboard'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-            }`}
-          >
-            <LayoutDashboard className="w-4 h-4" />
-            <span>1. 儀錶板</span>
-          </button>
-          <button
-            onClick={() => setCurrentView('inventory')}
-            className={`py-4 px-1 border-b-2 font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer ${
-              currentView === 'inventory'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-            }`}
-          >
-            <Briefcase className="w-4 h-4" />
-            <span>2. 庫存股分析工具</span>
-          </button>
-          <button
-            onClick={() => setCurrentView('etf')}
-            className={`py-4 px-1 border-b-2 font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer ${
-              currentView === 'etf'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-            }`}
-          >
-            <TrendingUp className="w-4 h-4" />
-            <span>3. ETF 分析工具</span>
-          </button>
-        </div>
-      </div>
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 flex flex-col gap-4 sm:gap-6 w-full flex-1 min-w-0">
 
-      {/* Main Container */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 flex flex-col gap-6 w-full flex-1">
-        
-        {/* Floating Real-time Toast Overlay */}
+        {/* 提示訊息 */}
         {toast && (
-          <div className="fixed top-20 right-4 z-50 max-w-sm w-full bg-white border border-slate-200 rounded-2xl p-4 shadow-xl flex items-start gap-3 animate-slide-in">
-            <div className={`p-2 rounded-xl border ${
-              toast.type === 'buy' ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : 'bg-rose-50 text-rose-600 border-rose-100'
-            }`}>
-              <Bell className="w-4 h-4 animate-bounce" />
-            </div>
-            <div className="flex-1">
-              <h4 className="text-xs font-bold text-slate-900">提示</h4>
-              <p className="text-[11px] text-slate-600 mt-1">{toast.message}</p>
-            </div>
+          <div role="status" aria-live="polite" className="fixed top-16 right-4 left-4 sm:left-auto z-50 sm:max-w-sm bg-white border border-slate-300 rounded-xl p-3 shadow-lg flex items-start gap-3">
+            <Bell className="w-4 h-4 mt-0.5 text-indigo-700 shrink-0" aria-hidden="true" />
+            <p className="text-sm text-slate-800">{toast.message}</p>
           </div>
         )}
 
         {/* ======================================= */}
-        {/* VIEW 1: DASHBOARD                      */}
+        {/* VIEW 1: 觀測台                          */}
         {/* ======================================= */}
         {currentView === 'dashboard' && (
-          <div className="space-y-6 animate-fade-in">
-            {/* Global Market Indices Dashboard */}
-            <section id="global-indices-sec" className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-2 w-2 relative">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                  </span>
-                  <h2 className="text-xs font-black text-slate-800 uppercase tracking-wider font-display flex items-center gap-1.5">
-                    <span>全球核心市場指數觀察站</span>
-                    <span className="text-[10px] text-slate-400 font-normal normal-case font-mono">Global Market Indices</span>
-                  </h2>
-                </div>
-                <div className="text-[10px] text-indigo-600 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-lg font-black font-mono">
-                  Yahoo Finance 實時連線
-                </div>
-              </div>
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-                {['^TWII', '^GSPC', '^IXIC', '^SOX', '^DJI'].map((symbol) => {
-                  const indexData = globalIndices[symbol];
-                  
-                  const displayName = symbol === '^TWII' ? '台灣加權指數' :
-                                      symbol === '^GSPC' ? '美股標普 500' :
-                                      symbol === '^IXIC' ? '美股那斯達克' :
-                                      symbol === '^SOX' ? '美股費城半導體' : '美股道瓊工業';
-                  
-                  const hasData = !!indexData && indexData.price > 0;
-                  const price = hasData ? indexData!.price : 0;
-                  const change = hasData ? indexData!.change : 0;
-                  const changePercent = hasData ? indexData!.changePercent : 0;
+          <div className="space-y-4 sm:space-y-6">
+            {/* 1. 市場狀態、來源與資料截至時間 */}
+            <MarketStatusBar
+              indices={globalIndices}
+              source={syncSource}
+              quoteAsOf={quoteAsOf}
+              liveCount={quoteMeta.liveCount}
+              totalCount={quoteMeta.totalCount}
+              syncError={syncError}
+              isSyncing={isSyncing}
+              onRefresh={() => syncStockPrices()}
+              calendar={calendar}
+              officialStatus={officialStatus}
+            />
 
-                  const isUp = changePercent >= 0;
-                  
-                  return (
-                    <div key={symbol} className="bg-slate-50 border border-slate-150 rounded-xl p-3 hover:bg-white hover:border-slate-300 transition-all shadow-sm group">
-                      <div className="flex items-center justify-between text-[10px] font-black text-slate-400 font-display">
-                        <span>{displayName}</span>
-                        <span className="font-mono text-[9px] opacity-60">{symbol}</span>
-                      </div>
-                      <div className="mt-1.5 flex items-baseline justify-between">
-                        <span className="text-sm font-black text-slate-900 font-mono tracking-tight">
-                          {hasData ? price.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 }) : '—'}
-                        </span>
-                        <span className={`text-[10px] font-mono font-black flex items-center ${isUp ? 'text-emerald-600' : 'text-rose-600'}`}>
-                          {hasData ? `${isUp ? '▲' : '▼'} ${Math.abs(changePercent).toFixed(2)}%` : ''}
-                        </span>
-                      </div>
-                      <div className={`text-[9px] font-mono mt-0.5 flex justify-end ${isUp ? 'text-emerald-500/80' : 'text-rose-500/80'}`}>
-                        {hasData ? `${isUp ? '+' : ''}${change.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 })}` : ''}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+            {/* 2. 警報重點 */}
+            <AlertDigest stocks={stocks} version={officialVersion} logs={logs} onSelect={selectFromHome} />
 
-            {/* Horizontal Row: Stock List (2/3 width) & Selected Stock Details (1/3 width) */}
-            <section className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch w-full">
-              {/* Left Column: Stock observation radar (2/3 -> col-span-2) */}
-              <div className="lg:col-span-2 flex flex-col h-full">
-                {stocks.length > 0 ? (
-                  <StockList
+            {/* 3. 庫存風險 ／ 自選觀察（分開呈現，可切換）＋ 明細 */}
+            <section className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 items-start w-full">
+              <div className="lg:col-span-2 flex flex-col gap-3 min-w-0">
+                <div role="tablist" aria-label="清單切換" className="inline-flex self-start bg-slate-100 border border-slate-200 rounded-xl p-1">
+                  {([['holdings', `庫存風險（${holdingCount}）`], ['watch', `自選觀察（${watchCount}）`]] as const).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      id={`tab-${id}`}
+                      aria-selected={homeTab === id}
+                      aria-controls={`panel-${id}`}
+                      onClick={() => setHomeTab(id)}
+                      className={`px-4 py-2 rounded-lg text-sm font-bold cursor-pointer ${homeTab === id ? 'bg-white text-slate-900 border border-slate-300' : 'text-slate-600 hover:text-slate-900'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div role="tabpanel" id="panel-holdings" aria-labelledby="tab-holdings" hidden={homeTab !== 'holdings'}>
+                  <HoldingsRiskList
                     stocks={stocks}
+                    version={officialVersion}
                     selectedStockId={selectedStockId}
-                    onSelectStock={setSelectedStockId}
+                    onSelect={selectFromHome}
+                    onManage={() => setCurrentView('inventory')}
+                  />
+                </div>
+                <div role="tabpanel" id="panel-watch" aria-labelledby="tab-watch" hidden={homeTab !== 'watch'}>
+                  <StockList
+                    stocks={stocks.filter(s => s.isObserved !== false)}
+                    selectedStockId={selectedStockId}
+                    onSelectStock={selectFromHome}
                     rulesCountMap={rulesCountMap}
                     onAddStock={handleAddStock}
                     onBulkAdd={handleBulkAddWatch}
@@ -1002,15 +966,10 @@ export default function App() {
                     officialVersion={officialVersion}
                     onSetTag={handleSetTag}
                   />
-                ) : (
-                  <div className="h-64 flex items-center justify-center bg-white rounded-2xl border border-slate-200 shadow-sm">
-                    <span className="text-slate-400 text-sm">數據初始化中，請稍候...</span>
-                  </div>
-                )}
+                </div>
               </div>
-              
-              {/* Right Column: Selected Stock Detailed Mini-View (1/3 -> col-span-1) */}
-              <div className="lg:col-span-1 flex flex-col h-full">
+
+              <div id="detail-sec" className="lg:col-span-1 flex flex-col min-w-0 scroll-mt-16">
                 {selectedStock ? (
                   <StockDetailSidebar
                     stock={selectedStock}
@@ -1020,14 +979,14 @@ export default function App() {
                     onResetStockName={handleResetStockName}
                   />
                 ) : (
-                  <div className="h-full min-h-[300px] flex items-center justify-center bg-white rounded-2xl border border-slate-200 shadow-sm p-6 text-center">
-                    <span className="text-slate-400 text-sm font-bold">請點選左側股票以檢視走勢與指標診斷</span>
+                  <div className="min-h-[200px] flex items-center justify-center bg-white rounded-2xl border border-slate-200 p-6 text-center">
+                    <span className="text-slate-600 text-sm">{stocks.length === 0 ? '清單是空的：請在「自選觀察」搜尋加入，或到「庫存管理」新增持股。' : '請點選清單中的標的以檢視明細與圖表'}</span>
                   </div>
                 )}
               </div>
             </section>
 
-            {/* Indicators Alert Configuration Section */}
+            {/* 4. 提醒設定 */}
             <section id="alert-settings-sec" className="w-full">
               <AlertManager
                 stocks={stocks}
@@ -1047,7 +1006,7 @@ export default function App() {
           <div className="space-y-6 animate-fade-in">
             {/* Newly Added Holding Success Banner with Direct Jump to Dashboard */}
             {lastAddedHolding && (
-              <div className="bg-gradient-to-r from-indigo-500/10 via-emerald-500/10 to-transparent border border-indigo-200/80 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fade-in shadow-xs">
+              <div className="bg-indigo-50 border border-indigo-200/80 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fade-in shadow-xs">
                 <div className="flex items-center gap-3">
                   <div className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
                     <Sparkles className="w-5 h-5 text-amber-300" />
@@ -1497,10 +1456,10 @@ export default function App() {
                                 <span className="font-bold text-slate-600">NT$ {stock.cost.toFixed(2)}</span>
                               )}
                             </td>
-                            <td className={`py-3 px-4 font-mono font-bold ${pnl >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                            <td className={`py-3 px-4 font-mono font-bold ${pnl >= 0 ? 'text-up' : 'text-down'}`}>
                               {pnl >= 0 ? '+' : ''}{Math.round(pnl).toLocaleString()}
                             </td>
-                            <td className={`py-3 px-4 font-mono font-bold ${pnlPct >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                            <td className={`py-3 px-4 font-mono font-bold ${pnlPct >= 0 ? 'text-up' : 'text-down'}`}>
                               {pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%
                             </td>
                             <td className="py-3 px-4 text-center">
@@ -1601,13 +1560,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Informative Disclaimer Banner */}
-        <footer className="text-center py-6 text-[10px] text-slate-500 border-t border-slate-200 mt-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <p>© 2026 台灣股票即時觀察警報系統. 所有數值與計算皆為技術指標模擬推演，非投資建議。</p>
-          <div className="flex items-center gap-1.5 bg-slate-100 px-3 py-1 rounded-full border border-slate-200">
-            <Info className="w-3 h-3 text-indigo-500" />
-            <span>內建 Web Audio API 音效與 HTML5 桌面推播引擎，高相容免安裝</span>
-          </div>
+        <footer className="py-6 text-xs text-slate-600 border-t border-slate-200 mt-4">
+          <p>資料來源：證交所／櫃買中心／集保開放資料與 Yahoo（報價）。無報價顯示「—」；資料過期或不完整時只標示「待核對」，不進排名、不觸發正式警報。本系統僅供觀察，非投資建議。</p>
         </footer>
       </main>
     </div>

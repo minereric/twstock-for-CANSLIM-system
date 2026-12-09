@@ -279,7 +279,7 @@ export default function StockDetailSidebar({
             </div>
             <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
               <span className="text-slate-400 block">即時折溢價率</span>
-              <strong className={`font-mono text-xs ${etf.discountPremium >= 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+              <strong className={`font-mono text-xs ${etf.discountPremium >= 0 ? 'text-up' : 'text-down'}`}>
                 {etf.discountPremium >= 0 ? '溢價' : '折價'} {Math.abs(etf.discountPremium).toFixed(2)}%
               </strong>
             </div>
@@ -388,13 +388,14 @@ export default function StockDetailSidebar({
 
         <div className="text-right">
           <p className="text-lg font-black text-slate-950 font-mono tracking-tight">
-            NT$ {stock.price.toFixed(2)}
+            {stock.price > 0 ? `NT$ ${stock.price.toFixed(2)}` : '—'}
           </p>
+          {stock.quoteStatus !== 'live' && <p className="text-[11px] font-bold text-pending">{stock.price > 0 ? '非即時報價' : '無報價'}</p>}
           <div className="flex flex-col items-end gap-0.5">
             <span className={`text-xs font-black font-mono flex items-center justify-end gap-0.5 ${
-              isPriceUp ? 'text-emerald-600' : 'text-rose-600'
+              !(stock.price > 0) ? 'text-slate-400' : stock.change === 0 ? 'text-slate-600' : isPriceUp ? 'text-up' : 'text-down'
             }`}>
-              {isPriceUp ? '▲' : '▼'} {Math.abs(stock.change).toFixed(2)}%
+              {stock.price > 0 ? `${stock.change > 0 ? '▲ 漲 +' : stock.change < 0 ? '▼ 跌 −' : '平 '}${Math.abs(stock.change).toFixed(2)}%` : '—'}
             </span>
             {stock.volume > 0 && (
               <span className="text-[9.5px] text-slate-400 font-mono font-bold">
@@ -598,7 +599,7 @@ export default function StockDetailSidebar({
                     const pnl = (stock.price - stock.cost) * stock.shares;
                     const pnlPct = ((stock.price - stock.cost) / stock.cost) * 100;
                     return (
-                      <strong className={`font-mono font-black ${pnl >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      <strong className={`font-mono font-black ${pnl >= 0 ? 'text-up' : 'text-down'}`}>
                         {pnl >= 0 ? '+' : ''}{Math.round(pnl).toLocaleString()} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)
                       </strong>
                     );

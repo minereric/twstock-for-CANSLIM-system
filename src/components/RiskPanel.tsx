@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { ShieldAlert, ShieldCheck, HelpCircle, Settings2 } from 'lucide-react';
 import type { Stock } from '../types';
-import { computeRisks, mergeTags, DEFAULT_RISK_SETTINGS, type RiskLevel, type RiskSettings, type RiskTagKind } from '../utils/riskEngine';
-import { computeCanSlim } from '../utils/canslim';
-import { getAllTags, getChipRows, getFundamental, getInstRows, getMarketCandles } from '../utils/officialStore';
+import { mergeTags, DEFAULT_RISK_SETTINGS, type RiskLevel, type RiskSettings, type RiskTagKind } from '../utils/riskEngine';
+import { getAllTags, getChipRows, getFundamental } from '../utils/officialStore';
+import { assessStock } from '../utils/assess';
+import StatusBadge from './StatusBadge';
 
 const SETTINGS_KEY = 'tw_risk_settings';
 export function loadRiskSettings(): RiskSettings {
@@ -15,11 +16,12 @@ export function loadRiskSettings(): RiskSettings {
 }
 
 const LEVEL_STYLE: Record<RiskLevel, { box: string; chip: string; label: string }> = {
-  high: { box: 'border-rose-200 bg-rose-50/60', chip: 'bg-rose-600 text-white', label: '高風險' },
-  medium: { box: 'border-amber-200 bg-amber-50/60', chip: 'bg-amber-500 text-white', label: '注意' },
-  low: { box: 'border-yellow-200 bg-yellow-50/50', chip: 'bg-yellow-400 text-yellow-900', label: '留意' },
-  ok: { box: 'border-slate-200 bg-white', chip: 'bg-emerald-100 text-emerald-700', label: '正常' },
-  nodata: { box: 'border-dashed border-slate-300 bg-slate-50', chip: 'bg-slate-200 text-slate-500', label: '資料不足' },
+  // 琥珀色保留給「待核對」，風險等級改用墨色深淺＋文字
+  high: { box: 'border-slate-300 bg-white border-l-4 border-l-rose-800', chip: 'bg-rose-800 text-white', label: '高風險' },
+  medium: { box: 'border-slate-300 bg-white border-l-4 border-l-slate-700', chip: 'bg-slate-700 text-white', label: '注意' },
+  low: { box: 'border-slate-200 bg-white', chip: 'bg-slate-200 text-slate-800', label: '留意' },
+  ok: { box: 'border-slate-200 bg-white', chip: 'bg-slate-100 text-slate-600', label: '正常' },
+  nodata: { box: 'border-dashed border-slate-300 bg-slate-50', chip: 'hidden', label: '' },
 };
 
 const fmtSheets = (shares: number | null | undefined) => (shares == null ? '—' : Math.round(shares / 1000).toLocaleString());
@@ -36,17 +38,13 @@ export default function RiskPanel({ stock, version, onSetTag }: Props) {
 
   const fundamental = getFundamental(stock.id);
   const chip = getChipRows(stock.id);
-  const inst = getInstRows(stock.id);
   const tags = useMemo(() => mergeTags(getAllTags()).filter((t) => t.stock_id === stock.id), [stock.id, version]);
 
-  const alerts = useMemo(
-    () => computeRisks({ stockId: stock.id, candles: stock.candleHistory, fundamental, chip, inst, tags, settings }),
-    [stock.id, stock.candleHistory, version, settings, tags],
-  );
-  const cs = useMemo(
-    () => computeCanSlim({ stockId: stock.id, candles: stock.candleHistory, fundamental, chip, inst, marketCandles: getMarketCandles() }),
-    [stock.id, stock.candleHistory, version],
-  );
+  // 風險、CAN SLIM、法人 5 日檢核皆套用官方交易日曆與報價新鮮度（見 utils/assess.ts）
+  const ev = useMemo(() => assessStock(stock, settings), [stock, version, settings]);
+  const alerts = ev.risks;
+  const cs = ev.canSlim;
+  const inst5 = ev.inst5;
 
   const setNum = (k: keyof RiskSettings, v: string) => {
     const next = { ...settings, [k]: Number(v) };
@@ -55,8 +53,9 @@ export default function RiskPanel({ stock, version, onSetTag }: Props) {
   };
 
   const hasTag = (k: RiskTagKind) => tags.some((t) => t.tag === k);
-  const instSorted = [...inst].sort((a, b) => a.trade_date.localeCompare(b.trade_date)).slice(-5);
-  const sum = (key: 'foreign_net' | 'trust_net' | 'dealer_net') => (instSorted.length ? instSorted.reduce((a, r) => a + (Number(r[key]) || 0), 0) : null);
+  // 法人合計：只加總通過檢核的列（null 不當 0）；未完整時標示待核對／資料不足
+  const instLabel = inst5.ok ? '' : inst5.status === 'partial' ? '（待核對）' : '';
+  const instVal = (v: number | null) => (inst5.ok || inst5.status === 'partial' ? fmtSheets(v) : '—');
   const chipSorted = [...chip].sort((a, b) => a.data_date.localeCompare(b.data_date));
   const lastChip = chipSorted[chipSorted.length - 1];
 
@@ -102,12 +101,16 @@ export default function RiskPanel({ stock, version, onSetTag }: Props) {
             return (
               <div key={a.key} className={`border rounded-xl p-2 ${st.box}`}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-black text-slate-800">{a.title}</span>
-                  <span className={`text-[9px] font-black px-1.5 py-0.5 rounded ${st.chip}`}>{st.label}</span>
+                  <span className="text-xs font-bold text-slate-800">{a.title}</span>
+                  <span className="flex items-center gap-1">
+                    <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${st.chip}`}>{st.label}</span>
+                    <StatusBadge status={a.confirmation} />
+                  </span>
                 </div>
-                <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">{a.summary}</p>
-                {a.detail && <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">{a.detail}</p>}
-                <p className="text-[9px] text-slate-300 mt-0.5">來源：{a.source}</p>
+                <p className="text-xs text-slate-600 mt-0.5 leading-snug">{a.summary}</p>
+                {a.reason && a.confirmation !== 'confirmed' && <p className="text-[11px] text-pending mt-0.5 leading-snug">原因：{a.reason}</p>}
+                {a.detail && <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">{a.detail}</p>}
+                <p className="text-[10px] text-slate-400 mt-0.5">來源：{a.source}</p>
               </div>
             );
           })}
@@ -136,7 +139,7 @@ export default function RiskPanel({ stock, version, onSetTag }: Props) {
             <div key={k} className="bg-slate-50 border border-slate-200/70 rounded-lg p-2" title={cs.notes[k as 'c']}>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold text-slate-600">{label}</span>
-                <span className={`text-sm font-black font-mono ${v == null ? 'text-slate-300' : v >= 70 ? 'text-emerald-600' : v >= 45 ? 'text-slate-700' : 'text-rose-600'}`}>{v ?? '—'}</span>
+                <span className={`text-sm font-bold num ${v == null ? 'text-slate-400' : 'text-slate-900'}`}>{v ?? '—'}</span>
               </div>
               <div className="h-1 bg-slate-200 rounded mt-1"><div className="h-1 rounded bg-indigo-500" style={{ width: `${v ?? 0}%` }} /></div>
               <p className="text-[9px] text-slate-400 mt-1 leading-snug line-clamp-3">{cs.notes[k as 'c'] ?? ''}</p>
@@ -159,9 +162,10 @@ export default function RiskPanel({ stock, version, onSetTag }: Props) {
           <Cell label="月營收月增" value={fundamental?.revenue_mom != null ? `${Number(fundamental.revenue_mom)}%` : '—'} />
           <Cell label={`千張大戶持股${lastChip ? `（${lastChip.data_date}）` : ''}`} value={lastChip ? `${Number(lastChip.big_holder_pct)}%` : '—'} />
           <Cell label="集保股東人數" value={lastChip?.total_holders != null ? Number(lastChip.total_holders).toLocaleString() : '—'} />
-          <Cell label={`外資近${instSorted.length || 5}日(張)`} value={fmtSheets(sum('foreign_net'))} />
-          <Cell label={`投信近${instSorted.length || 5}日(張)`} value={fmtSheets(sum('trust_net'))} />
+          <Cell label={`外資近5日(張)${instLabel}`} value={instVal(inst5.foreignSum)} />
+          <Cell label={`投信近5日(張)${instLabel}`} value={instVal(inst5.trustSum)} />
         </div>
+        {!inst5.ok && inst5.status !== 'not_applicable' && <p className="text-[11px] text-pending mt-1">法人：{inst5.reason}</p>}
         <p className="text-[9px] text-slate-300 mt-1">資料：TWSE/TPEx 開放資料、公開資訊觀測站、集保結算所；僅在官方公布後更新。</p>
       </div>
     </div>

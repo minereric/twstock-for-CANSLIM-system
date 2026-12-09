@@ -499,7 +499,7 @@ export default function EtfAnalysis({
               <div key={e.id} className="flex justify-between items-center py-1 border-b border-slate-50 last:border-0">
                 <span className="text-slate-400 font-mono w-5">{idx + 1}</span>
                 <span className="text-slate-700 flex-1">{e.name} <span className="text-[10px] font-mono text-slate-400">({e.id})</span></span>
-                <span className={`font-mono ${e.change >= 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                <span className={`font-mono ${e.change >= 0 ? 'text-up' : 'text-down'}`}>
                   {e.change >= 0 ? '▲' : '▼'} {Math.abs(e.change).toFixed(2)}%
                 </span>
               </div>
@@ -587,7 +587,7 @@ export default function EtfAnalysis({
       {activeAnalysisView === 'twse_table' ? (
         <div className="space-y-6 animate-fade-in">
           {/* TWSE Official Banner & Explain */}
-          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-6 border border-slate-800 shadow-xl relative overflow-hidden">
+          <div className="bg-slate-900 text-white rounded-3xl p-6 border border-slate-800 shadow-xl relative overflow-hidden">
             <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-2 max-w-2xl">
                 <div className="flex items-center gap-2">
@@ -1233,7 +1233,7 @@ export default function EtfAnalysis({
                               <span className="font-mono font-black text-slate-800 text-sm block">
                                 NT$ {stock.price.toFixed(2)}
                               </span>
-                              <span className={`text-[10px] font-bold font-mono inline-flex items-center gap-0.5 ${stock.change >= 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                              <span className={`text-[10px] font-bold font-mono inline-flex items-center gap-0.5 ${stock.change >= 0 ? 'text-up' : 'text-down'}`}>
                                 {stock.change >= 0 ? '▲' : '▼'}{Math.abs(stock.change).toFixed(2)}%
                               </span>
                             </div>
@@ -1336,8 +1336,8 @@ export default function EtfAnalysis({
                           <div className="flex flex-wrap gap-1 mt-2">
                             <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-md border ${
                               (stock.etfDetails?.discountPremium || 0) >= 0 
-                                ? 'bg-rose-50 text-rose-600 border-rose-200/30' 
-                                : 'bg-emerald-50 text-emerald-600 border-emerald-200/30'
+                                ? 'bg-up-soft text-up border-up-soft/30' 
+                                : 'bg-down-soft text-down border-down-soft/30'
                             }`}>
                               {(stock.etfDetails?.discountPremium || 0) >= 0 ? '溢價' : '折價'} {Math.abs(stock.etfDetails?.discountPremium || 0).toFixed(2)}%
                             </span>

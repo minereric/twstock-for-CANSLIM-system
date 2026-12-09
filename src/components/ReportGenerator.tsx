@@ -226,16 +226,16 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
   return (
     <div id="ai-v32-report-generator" className="space-y-6">
       {/* Header & Report Selector */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl relative overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-2xl p-6  relative overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl pointer-events-none -mr-20 -mt-20"></div>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 relative z-10">
           <div>
             <div className="flex items-center gap-3">
-              <span className="px-3 py-1 bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-xs font-black rounded-full uppercase tracking-wider shadow-sm">
+              <span className="px-3 py-1 bg-indigo-600 text-white text-xs font-black rounded-full uppercase tracking-wider shadow-sm">
                 SYSTEM v3.2
               </span>
-              <h2 className="text-2xl font-black text-slate-100 tracking-tight flex items-center gap-2">
-                <Sparkles className="w-6 h-6 text-amber-400" />
+              <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
+                <Sparkles className="w-6 h-6 text-amber-700" />
                 AI 投資決策系統報告引擎
               </h2>
             </div>
@@ -249,7 +249,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
             <button
               id="btn-copy-system-prompt"
               onClick={handleCopySystemPrompt}
-              className="px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-900/30"
+              className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-2  "
               title="複製包含完整 System Prompt v3.2 與 today.json 的代碼包，可直接貼入 ChatGPT/Claude/Gemini"
             >
               {copiedType === 'system_prompt' ? (
@@ -259,7 +259,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
                 </>
               ) : (
                 <>
-                  <Zap className="w-4 h-4 text-amber-300" />
+                  <Zap className="w-4 h-4 text-amber-700" />
                   <span>複製 AI v3.2 Prompt (today.json)</span>
                 </>
               )}
@@ -268,11 +268,11 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
             <button
               id="btn-copy-markdown"
               onClick={handleCopyMarkdown}
-              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-2"
+              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-700 text-slate-900 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center gap-2"
             >
               {copiedType === 'markdown' ? (
                 <>
-                  <Check className="w-4 h-4 text-emerald-400" />
+                  <Check className="w-4 h-4 text-emerald-700" />
                   <span>已複製 Markdown 報告</span>
                 </>
               ) : (
@@ -286,15 +286,15 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
         </div>
 
         {/* Report Type Tabs */}
-        <div className="mt-6 pt-6 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800">
+        <div className="mt-6 pt-6 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2 bg-white p-1.5 rounded-xl border border-slate-200">
             <button
               id="tab-morning-report"
               onClick={() => setActiveReportType('morning')}
               className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-2 ${
                 activeReportType === 'morning'
                   ? 'bg-amber-500 text-slate-950 shadow-md font-black'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-400 hover:text-slate-900'
               }`}
             >
               <Sunrise className="w-4 h-4" />
@@ -307,7 +307,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
               className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-2 ${
                 activeReportType === 'afternoon'
                   ? 'bg-amber-500 text-slate-950 shadow-md font-black'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-400 hover:text-slate-900'
               }`}
             >
               <Sun className="w-4 h-4" />
@@ -320,7 +320,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
               className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-2 ${
                 activeReportType === 'closing'
                   ? 'bg-amber-500 text-slate-950 shadow-md font-black'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-400 hover:text-slate-900'
               }`}
             >
               <Sunset className="w-4 h-4" />
@@ -329,27 +329,27 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 text-xs text-slate-400">
-              <Calendar className="w-3.5 h-3.5 text-blue-400" />
+            <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-400">
+              <Calendar className="w-3.5 h-3.5 text-blue-700" />
               <span>月份淡旺季:</span>
               <select
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                className="bg-transparent text-slate-200 font-bold outline-none cursor-pointer"
+                className="bg-transparent text-slate-900 font-bold outline-none cursor-pointer"
               >
                 {industryCycles.map((m) => (
-                  <option key={m.month} value={m.month} className="bg-slate-900 text-slate-200">
+                  <option key={m.month} value={m.month} className="bg-white text-slate-900">
                     {m.month} 月
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+            <div className="flex items-center bg-white p-1 rounded-xl border border-slate-200 text-xs">
               <button
                 onClick={() => setViewMode('visual')}
                 className={`px-3 py-1 rounded-lg font-bold transition ${
-                  viewMode === 'visual' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                  viewMode === 'visual' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-900'
                 }`}
               >
                 視覺儀表板
@@ -357,7 +357,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
               <button
                 onClick={() => setViewMode('markdown')}
                 className={`px-3 py-1 rounded-lg font-bold transition ${
-                  viewMode === 'markdown' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                  viewMode === 'markdown' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-900'
                 }`}
               >
                 Markdown 原文
@@ -372,37 +372,37 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
           {/* Top Banner: Core Strategy & 200M Allocation */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Today One-Sentence Strategy */}
-            <div className="lg:col-span-2 bg-gradient-to-br from-slate-900 to-indigo-950/40 border border-indigo-900/40 rounded-2xl p-5 shadow-lg flex flex-col justify-between">
+            <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-5  flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-700 flex items-center gap-1.5">
                     <Target className="w-4 h-4" /> 今日決策核心指引
                   </span>
                   <span className={`px-2.5 py-0.5 rounded-full text-xs font-black ${
-                    allocation.marketRegime === '多頭格局' ? 'bg-emerald-950/80 text-emerald-400 border border-emerald-800' : 'bg-amber-950/80 text-amber-400 border border-amber-800'
+                    allocation.marketRegime === '多頭格局' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'
                   }`}>
                     {allocation.marketRegime}
                   </span>
                 </div>
-                <h3 className="text-lg font-black text-slate-100 mt-2 leading-snug">
+                <h3 className="text-lg font-black text-slate-900 mt-2 leading-snug">
                   {activeReportType === 'morning' && "「順應多頭趨勢鎖定 AI 與海運 Leader，只在健康回測時分批上車，嚴禁向下攤平破線弱勢股。」"}
                   {activeReportType === 'afternoon' && "「盤中權值走穩，海運與 AI 伺服器動能強勁，嚴格守好 8% 停損防線，尾盤緊盯關鍵整數支撐。」"}
                   {activeReportType === 'closing' && "「多頭架構完好，強勢 Leader 續抱，逢回測 20MA 量縮即是加碼良機，明日依價格地圖紀律操作。」"}
                 </h3>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 mt-4 pt-4 border-t border-slate-800/80">
-                <div className="bg-slate-950/60 rounded-xl p-2.5 border border-slate-800/60">
+              <div className="grid grid-cols-3 gap-3 mt-4 pt-4 border-t border-slate-200">
+                <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200">
                   <div className="text-[11px] text-slate-400">大盤加權指數</div>
-                  <div className="text-sm font-black text-slate-200 mt-0.5">{market.index.toLocaleString()}</div>
+                  <div className="text-sm font-black text-slate-900 mt-0.5">{market.index.toLocaleString()}</div>
                 </div>
-                <div className="bg-slate-950/60 rounded-xl p-2.5 border border-slate-800/60">
+                <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200">
                   <div className="text-[11px] text-slate-400">今日預估成交量</div>
-                  <div className="text-sm font-black text-slate-200 mt-0.5">NT$ {market.volume} 億</div>
+                  <div className="text-sm font-black text-slate-900 mt-0.5">NT$ {market.volume} 億</div>
                 </div>
-                <div className="bg-slate-950/60 rounded-xl p-2.5 border border-slate-800/60">
+                <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200">
                   <div className="text-[11px] text-slate-400">台積電定海神針</div>
-                  <div className="text-sm font-black text-emerald-400 mt-0.5">
+                  <div className="text-sm font-black text-emerald-700 mt-0.5">
                     ${enrichedStocks.find(s => s.id === '2330')?.price.toLocaleString() || '2,430'}
                   </div>
                 </div>
@@ -410,21 +410,21 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
             </div>
 
             {/* 200M Allocation Card */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col justify-between">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5  flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Coins className="w-4 h-4 text-amber-400" /> 200萬資產配置動態調節
+                    <Coins className="w-4 h-4 text-amber-700" /> 200萬資產配置動態調節
                   </span>
                   <span className="text-xs text-slate-500 font-medium">總本金 200 萬</span>
                 </div>
 
                 <div className="mt-3">
                   <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span className="text-slate-300 font-bold">股票 / ETF 部位: {allocation.investedPercent}%</span>
+                    <span className="text-slate-700 font-bold">股票 / ETF 部位: {allocation.investedPercent}%</span>
                     <span className="text-slate-400">現金: {allocation.cashPercent}%</span>
                   </div>
-                  <div className="w-full h-3 bg-slate-800 rounded-full overflow-hidden flex">
+                  <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden flex">
                     <div className="bg-blue-500 h-full transition-all" style={{ width: `${allocation.investedPercent}%` }}></div>
                     <div className="bg-emerald-500 h-full transition-all" style={{ width: `${allocation.cashPercent}%` }}></div>
                   </div>
@@ -435,8 +435,8 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
                 </div>
               </div>
 
-              <div className="mt-4 p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-300">
-                <div className="text-[11px] font-bold text-amber-400 mb-1">
+              <div className="mt-4 p-3 bg-white rounded-xl border border-slate-200 text-xs text-slate-700">
+                <div className="text-[11px] font-bold text-amber-700 mb-1">
                   目標配置: 股票 {allocation.targetStockPercentMin}%~{allocation.targetStockPercentMax}% ｜ 現金 {allocation.targetCashPercentMin}%~{allocation.targetCashPercentMax}%
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
@@ -449,33 +449,33 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
           {/* Early Warning Cycle Radar & Sector Rotation */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Cycle Early Warning Radar */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 ">
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-black text-slate-100 flex items-center gap-2">
-                  <Radar className="w-4 h-4 text-rose-400" />
+                <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                  <Radar className="w-4 h-4 text-rose-700" />
                   🚨 景氣循環啟動雷達 (提前預警機制)
                 </h3>
-                <span className="text-[11px] px-2 py-0.5 bg-rose-950 text-rose-400 border border-rose-900 rounded-full font-bold">
+                <span className="text-[11px] px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full font-bold">
                   起漲 1~3% 內偵測
                 </span>
               </div>
 
               <div className="space-y-3">
                 {cycleRadars.map((c) => (
-                  <div key={c.id} className="p-3.5 bg-slate-950 rounded-xl border border-slate-800/80 space-y-2">
+                  <div key={c.id} className="p-3.5 bg-white rounded-xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-200 text-xs">{c.sectorName}</span>
-                      <span className="px-2 py-0.5 bg-amber-950 text-amber-400 text-[10px] font-black rounded-md border border-amber-900/60">
+                      <span className="font-bold text-slate-900 text-xs">{c.sectorName}</span>
+                      <span className="px-2 py-0.5 bg-amber-50 text-amber-700 text-[10px] font-black rounded-md border border-amber-200">
                         {c.cycleStage}
                       </span>
                     </div>
-                    <div className="text-xs text-rose-300 font-bold">
+                    <div className="text-xs text-rose-700 font-bold">
                       {c.warningReason}
                     </div>
-                    <div className="text-[11px] text-slate-400 bg-slate-900/60 p-2 rounded-lg border border-slate-800/50">
-                      💡 <span className="font-semibold text-slate-300">關鍵指標:</span> {c.keyMetric}
+                    <div className="text-[11px] text-slate-400 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                      💡 <span className="font-semibold text-slate-700">關鍵指標:</span> {c.keyMetric}
                     </div>
-                    <div className="text-[11px] text-emerald-400 font-medium pt-1">
+                    <div className="text-[11px] text-emerald-700 font-medium pt-1">
                       {c.actionAdvice}
                     </div>
                   </div>
@@ -484,10 +484,10 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
             </div>
 
             {/* Sector Rotation Radar */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 ">
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-black text-slate-100 flex items-center gap-2">
-                  <Sliders className="w-4 h-4 text-blue-400" />
+                <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-blue-700" />
                   🏭 產業輪動雷達 (Sector Rotation Radar)
                 </h3>
                 <span className="text-[11px] text-slate-400">依相對強度與催化劑評分</span>
@@ -495,9 +495,9 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
 
               <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
                 {sectors.map((sec) => (
-                  <div key={sec.id} className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 flex items-center justify-between gap-4">
+                  <div key={sec.id} className="p-3 bg-white rounded-xl border border-slate-200 flex items-center justify-between gap-4">
                     <div className="min-w-[130px]">
-                      <div className="font-bold text-slate-200 text-xs flex items-center gap-1.5">
+                      <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
                         {sec.name}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5 truncate max-w-[140px]">{sec.theme}</div>
@@ -506,9 +506,9 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
                     <div className="flex-1">
                       <div className="flex items-center justify-between text-[11px] mb-1">
                         <span className="text-slate-400">RS 5D:{sec.rs5d} / 20D:{sec.rs20d}</span>
-                        <span className="font-black text-slate-200">{sec.score} 分</span>
+                        <span className="font-black text-slate-900">{sec.score} 分</span>
                       </div>
-                      <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                         <div 
                           className={`h-full ${
                             sec.status === 'FIRE_START' ? 'bg-amber-400' :
@@ -521,9 +521,9 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
 
                     <div className="text-right min-w-[70px]">
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
-                        sec.status === 'FIRE_START' ? 'bg-amber-950 text-amber-300 border border-amber-800' :
-                        sec.status === 'STRONG' ? 'bg-emerald-950 text-emerald-300 border border-emerald-800' :
-                        'bg-slate-800 text-slate-300'
+                        sec.status === 'FIRE_START' ? 'bg-amber-50 text-amber-700 border border-amber-200' :
+                        sec.status === 'STRONG' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
+                        'bg-slate-100 text-slate-700'
                       }`}>
                         {sec.status === 'FIRE_START' ? '🔥 啟動' : (sec.status === 'STRONG' ? '🟢 強勢' : '🟡 觀察')}
                       </span>
@@ -535,11 +535,11 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
           </div>
 
           {/* Price Map & Health Pullback vs Knife Avoidance */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 ">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
               <div>
-                <h3 className="text-sm font-black text-slate-100 flex items-center gap-2">
-                  <Compass className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                  <Compass className="w-4 h-4 text-emerald-700" />
                   🎯 核心標的買點價格地圖（健康回測買點 vs 轉弱接刀警戒）
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
@@ -551,47 +551,47 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800 text-slate-400 bg-slate-950/60">
+                  <tr className="border-b border-slate-200 text-slate-400 bg-slate-50">
                     <th className="py-2.5 px-3 font-semibold">代碼 / 名稱</th>
                     <th className="py-2.5 px-3 font-semibold">現價 / 漲跌</th>
                     <th className="py-2.5 px-3 font-semibold">型態狀態判定</th>
                     <th className="py-2.5 px-3 font-semibold">突破買點 (Pivot)</th>
                     <th className="py-2.5 px-3 font-semibold">第一健康回測買區</th>
-                    <th className="py-2.5 px-3 font-semibold text-rose-400">接刀失效防線</th>
+                    <th className="py-2.5 px-3 font-semibold text-rose-700">接刀失效防線</th>
                     <th className="py-2.5 px-3 font-semibold">停損線 (-8%)</th>
-                    <th className="py-2.5 px-3 font-semibold text-emerald-400">第一目標價 (+15%)</th>
+                    <th className="py-2.5 px-3 font-semibold text-emerald-700">第一目標價 (+15%)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
                   {enrichedStocks.slice(0, 10).map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-800/40 transition">
+                    <tr key={s.id} className="hover:bg-slate-50 transition">
                       <td className="py-3 px-3">
-                        <div className="font-bold text-slate-200">{s.name}</div>
+                        <div className="font-bold text-slate-900">{s.name}</div>
                         <div className="text-[10px] text-slate-400">{s.id} • {s.canSlim.modelType}</div>
                       </td>
                       <td className="py-3 px-3">
-                        <div className="font-black text-slate-100">${s.price.toFixed(2)}</div>
-                        <div className={`text-[10px] font-bold ${s.change >= 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                        <div className="font-black text-slate-900">${s.price.toFixed(2)}</div>
+                        <div className={`text-[10px] font-bold ${s.change >= 0 ? 'text-up' : 'text-down'}`}>
                           {s.change >= 0 ? '+' : ''}{s.change.toFixed(2)}%
                         </div>
                       </td>
                       <td className="py-3 px-3">
                         <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black ${
-                          s.priceMap.pullbackState === 'HEALTHY_PULLBACK' ? 'bg-emerald-950 text-emerald-300 border border-emerald-800' :
-                          s.priceMap.pullbackState === 'KNIFE_AVOID' ? 'bg-rose-950 text-rose-300 border border-rose-800' :
-                          s.priceMap.pullbackState === 'BREAKOUT' ? 'bg-amber-950 text-amber-300 border border-amber-800' :
-                          'bg-slate-800 text-slate-300'
+                          s.priceMap.pullbackState === 'HEALTHY_PULLBACK' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
+                          s.priceMap.pullbackState === 'KNIFE_AVOID' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
+                          s.priceMap.pullbackState === 'BREAKOUT' ? 'bg-amber-50 text-amber-700 border border-amber-200' :
+                          'bg-slate-100 text-slate-700'
                         }`}>
                           {s.priceMap.pullbackState === 'HEALTHY_PULLBACK' ? '🟢 健康回測' :
                            s.priceMap.pullbackState === 'KNIFE_AVOID' ? '🔴 嚴禁接刀' :
                            s.priceMap.pullbackState === 'BREAKOUT' ? '🔥 突破買點' : '🟡 區間震盪'}
                         </span>
                       </td>
-                      <td className="py-3 px-3 font-bold text-slate-200">${s.priceMap.breakoutPrice}</td>
-                      <td className="py-3 px-3 text-slate-300 font-medium">${s.priceMap.pullbackMin} ~ ${s.priceMap.pullbackMax}</td>
-                      <td className="py-3 px-3 font-bold text-rose-400">${s.priceMap.knifeInvalidPrice}</td>
+                      <td className="py-3 px-3 font-bold text-slate-900">${s.priceMap.breakoutPrice}</td>
+                      <td className="py-3 px-3 text-slate-700 font-medium">${s.priceMap.pullbackMin} ~ ${s.priceMap.pullbackMax}</td>
+                      <td className="py-3 px-3 font-bold text-rose-700">${s.priceMap.knifeInvalidPrice}</td>
                       <td className="py-3 px-3 text-slate-400">${s.priceMap.stopLossPrice}</td>
-                      <td className="py-3 px-3 font-bold text-emerald-400">${s.priceMap.targetPrice1}</td>
+                      <td className="py-3 px-3 font-bold text-emerald-700">${s.priceMap.targetPrice1}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -601,16 +601,16 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
 
           {/* Focus 5 & Avoid list */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
-              <h3 className="text-sm font-black text-slate-100 flex items-center gap-2 mb-3">
-                <Sparkles className="w-4 h-4 text-amber-400" />
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 ">
+              <h3 className="text-sm font-black text-slate-900 flex items-center gap-2 mb-3">
+                <Sparkles className="w-4 h-4 text-amber-700" />
                 ⭐ 今日最值得注意 5 檔標的
               </h3>
               <div className="space-y-2.5">
                 {top5Leaders.map((s, i) => (
-                  <div key={s.id} className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 flex items-center justify-between">
+                  <div key={s.id} className="p-3 bg-white rounded-xl border border-slate-200 flex items-center justify-between">
                     <div>
-                      <div className="font-bold text-slate-200 text-xs">
+                      <div className="font-bold text-slate-900 text-xs">
                         {i + 1}. {s.name} ({s.id})
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
@@ -618,7 +618,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
                       </div>
                     </div>
                     <div className="text-right">
-                      <span className="px-2 py-0.5 bg-blue-950 text-blue-300 text-[10px] font-black rounded border border-blue-900">
+                      <span className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[10px] font-black rounded border border-blue-200">
                         CAN SLIM: {s.canSlim.totalScore}分
                       </span>
                     </div>
@@ -627,17 +627,17 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
-              <h3 className="text-sm font-black text-slate-100 flex items-center gap-2 mb-3">
-                <AlertOctagon className="w-4 h-4 text-rose-400" />
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 ">
+              <h3 className="text-sm font-black text-slate-900 flex items-center gap-2 mb-3">
+                <AlertOctagon className="w-4 h-4 text-rose-700" />
                 🚫 今日不要追的股票與風控警告
               </h3>
               <div className="space-y-2.5">
                 {enrichedStocks.filter(s => s.priceMap.pullbackState === 'KNIFE_AVOID' || s.id === '00632R').slice(0, 3).map((s) => (
-                  <div key={s.id} className="p-3 bg-rose-950/30 rounded-xl border border-rose-900/40">
-                    <div className="flex items-center justify-between text-xs font-bold text-rose-300">
+                  <div key={s.id} className="p-3 bg-rose-50 rounded-xl border border-rose-200">
+                    <div className="flex items-center justify-between text-xs font-bold text-rose-700">
                       <span>{s.name} ({s.id})</span>
-                      <span className="text-[10px] bg-rose-950 text-rose-400 px-2 py-0.5 rounded border border-rose-900">
+                      <span className="text-[10px] bg-rose-50 text-rose-700 px-2 py-0.5 rounded border border-rose-200">
                         風控警報
                       </span>
                     </div>
@@ -646,39 +646,39 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
                     </p>
                   </div>
                 ))}
-                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-[11px] text-slate-400">
-                  🛡️ <strong className="text-slate-300">停損鐵律:</strong> 任何個股一旦自進場成本跌破 8%，必須無條件執行停損，嚴禁向下加碼攤平。
+                <div className="p-3 bg-white rounded-xl border border-slate-200 text-[11px] text-slate-400">
+                  🛡️ <strong className="text-slate-700">停損鐵律:</strong> 任何個股一旦自進場成本跌破 8%，必須無條件執行停損，嚴禁向下加碼攤平。
                 </div>
               </div>
             </div>
           </div>
 
           {/* Month Cycle Info Footer */}
-          <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4 text-xs text-slate-400 flex items-start gap-3">
-            <Info className="w-4 h-4 text-blue-400 mt-0.5 shrink-0" />
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs text-slate-400 flex items-start gap-3">
+            <Info className="w-4 h-4 text-blue-700 mt-0.5 shrink-0" />
             <div>
-              <span className="font-bold text-slate-300">{currentMonthCycle.name}：</span>
+              <span className="font-bold text-slate-700">{currentMonthCycle.name}：</span>
               <span>{currentMonthCycle.details}</span>
             </div>
           </div>
         </div>
       ) : (
         /* Markdown Preview Mode */
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-          <div className="flex items-center justify-between mb-4 pb-4 border-b border-slate-800">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 ">
+          <div className="flex items-center justify-between mb-4 pb-4 border-b border-slate-200">
             <div className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-2">
-              <FileText className="w-4 h-4 text-blue-400" />
+              <FileText className="w-4 h-4 text-blue-700" />
               Markdown 完整專業分析報告原文
             </div>
             <button
               onClick={handleCopyMarkdown}
-              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5"
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5"
             >
               {copiedType === 'markdown' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedType === 'markdown' ? '已複製' : '一鍵複製全文'}</span>
             </button>
           </div>
-          <pre className="text-xs text-slate-300 whitespace-pre-wrap font-mono bg-slate-950 p-5 rounded-xl border border-slate-800 leading-relaxed overflow-x-auto">
+          <pre className="text-xs text-slate-700 whitespace-pre-wrap font-mono bg-white p-5 rounded-xl border border-slate-200 leading-relaxed overflow-x-auto">
             {reportMarkdown}
           </pre>
         </div>
