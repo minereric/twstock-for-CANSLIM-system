@@ -17,6 +17,8 @@ import { isPreviewMode } from './services/mode';
 import MarketStatusBar from './components/MarketStatusBar';
 import AlertDigest from './components/AlertDigest';
 import HoldingsRiskList from './components/HoldingsRiskList';
+import PortfolioActionDialog, { type ActionRequest, type ActionPayload, type ActionResult } from './components/PortfolioActionDialog';
+import { applyOp, restoreEntry, normId, type PortfolioOp } from './utils/portfolioOps';
 import PreviewBar from './components/PreviewBar';
 import { isMarketOpen } from './utils/marketHours';
 import { exportPortfolioXlsx } from './utils/exportPortfolio';
@@ -31,7 +33,6 @@ import { Sparkles, TrendingUp, TrendingDown, ArrowUpRight, Zap, Bell, Check, Inf
 import EtfAnalysis from './components/EtfAnalysis';
 import { TAIWAN_STOCKS_DATABASE, searchTaiwanStocks } from './data/taiwanStocks';
 
-import { generateV32MasterPromptWithJson } from './utils/aiDecisionEngine';
 
 // Pre-populate some standard Taiwan stock monitoring rules
 const defaultRules = (stocks: Stock[]): AlertRule[] => {
@@ -131,7 +132,6 @@ export default function App() {
     status: 'OPEN',
     simulationSpeed: 'paused'
   });
-  const [isCopied, setIsCopied] = useState<boolean>(false);
   const [toast, setToast] = useState<{ id: string; message: string; type: 'buy' | 'sell' | 'neutral' } | null>(null);
 
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -217,7 +217,7 @@ export default function App() {
     setStocks(cur => cur.map(s => {
       const candles = data[s.id];
       if (!candles || candles.length === 0) return s.quoteStatus === 'loading' ? { ...s, quoteStatus: 'error' } : s;
-      const base: Stock = { ...s, candleHistory: candles, history: candles.map(c => c.close), indicators: computeIndicators(candles) };
+      const base: Stock = { ...s, dailyCandles: candles, candleHistory: candles, history: candles.map(c => c.close), indicators: computeIndicators(candles) };
       if (s.price > 0) {
         return applyQuote(base, { price: s.price, changePercent: s.change, prevClose: s.prevClose, volume: s.volume, isLive: s.quoteStatus === 'live', asOf: s.quoteAsOf, timeSource: s.quoteTimeSource, priceBasis: s.quotePriceBasis, fetchedAt: s.quoteFetchedAt, receivedAt: s.quoteReceivedAt });
       }
@@ -420,61 +420,110 @@ export default function App() {
     setLogs([]);
   };
 
-  // Portfolio Updates（寫入 Supabase；失敗時提示並還原）
-  const handleUpdatePortfolio = async (id: string, shares: number, cost: number) => {
-    const before = stocksRef.current.find(s => s.id === id);
-    setStocks(prev => prev.map(s => s.id === id ? { ...s, shares, cost, isHolding: true } : s));
-    try {
-      await saveHoldings([{ stock_id: id, shares, cost }]);
-    } catch (e) {
-      console.error(e);
-      if (before) setStocks(prev => prev.map(s => s.id === id ? { ...s, shares: before.shares, cost: before.cost, isHolding: before.isHolding } : s));
-      notify(`儲存失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell');
+  /* ---------- 觀察／庫存：共用操作（樂觀更新 → 等待結果 → 失敗只回復該列） ---------- */
+  const [actionReq, setActionReq] = useState<ActionRequest | null>(null);
+
+  const persistOp = async (op: PortfolioOp) => {
+    const id = normId(op.id);
+    switch (op.type) {
+      case 'watch_add': {
+        const cur = stocksRef.current.find(s => s.id === id);
+        return saveWatch([{ stock_id: id, custom_name: cur?.customName ?? null, note: null }]);
+      }
+      case 'watch_remove': return removeWatch(id);
+      case 'holding_upsert': return saveHoldings([{ stock_id: id, shares: op.shares, cost: op.cost }]);
+      case 'holding_clear': return saveHoldings([{ stock_id: id, shares: 0, cost: 0 }]);
+      case 'holding_remove': return removeHolding(id);
     }
   };
 
-  /** 清空：股數與成本歸 0，但這一列保留在庫存明細 */
-  const handleClearHolding = (id: string) => handleUpdatePortfolio(id, 0, 0);
-
-  /** 移除：整列從庫存明細刪除（觀察清單不受影響） */
-  const handleRemoveHolding = async (id: string) => {
+  const runOp = async (op: PortfolioOp): Promise<ActionResult> => {
+    const snapshot = stocksRef.current;
+    let next: Stock[];
+    try { next = applyOp(snapshot, op); } catch (e) { return { ok: false, error: e instanceof Error ? e.message : '輸入無效' }; }
+    stocksRef.current = next;
+    setStocks(cur => applyOp(cur, op));
     try {
-      await removeHolding(id);
-      setStocks(prev => prev
-        .map(s => s.id === id ? { ...s, shares: 0, cost: 0, isHolding: false } : s)
-        .filter(s => s.isHolding || s.isObserved !== false));
-      notify('已從庫存明細移除。', 'neutral');
+      await persistOp(op);
+      return { ok: true };
     } catch (e) {
-      notify(`移除失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell');
+      console.error(e);
+      setStocks(cur => restoreEntry(cur, snapshot, op.id));
+      stocksRef.current = restoreEntry(stocksRef.current, snapshot, op.id);
+      return { ok: false, error: e instanceof Error ? e.message : '資料庫錯誤' };
     }
+  };
+
+  const afterRemoval = (id: string) => {
+    if (selectedStockId === id && !stocksRef.current.some(s => s.id === id)) {
+      const first = stocksRef.current[0];
+      if (first) setSelectedStockId(first.id);
+    }
+  };
+
+  const handleAction = async (req: ActionRequest, p: ActionPayload): Promise<ActionResult> => {
+    if (req.kind === 'watch_remove' || req.kind === 'holding_remove' || req.kind === 'holding_clear') {
+      const st = stocksRef.current.find(s => s.id === normId(req.id));
+      const r = await runOp({ type: req.kind, id: req.id });
+      if (r.ok) {
+        setActionReq(null);
+        afterRemoval(normId(req.id));
+        notify(req.kind === 'watch_remove' ? `已移除觀察：${st?.name ?? req.id}` : req.kind === 'holding_remove' ? `已刪除庫存：${st?.name ?? req.id}` : `已清空股數（保留列）：${st?.name ?? req.id}`);
+      }
+      return r;
+    }
+    if (req.kind === 'holding_add' || req.kind === 'holding_edit') {
+      const id = normId(p.id ?? '');
+      const existing = stocksRef.current.find(s => s.id === id);
+      let stock: Stock | undefined;
+      if (!existing) {
+        const built = await buildStock(id, p.names?.[id] ?? '', { isObserved: false, isHolding: true });
+        if (!built) return { ok: false, error: `查無代號「${id}」` };
+        stock = built;
+      }
+      const r = await runOp({ type: 'holding_upsert', id, shares: p.shares ?? NaN, cost: p.cost ?? NaN, stock });
+      if (r.ok) {
+        setActionReq(null);
+        notify(`${req.kind === 'holding_edit' ? '已更新庫存' : existing?.isHolding ? '已更新庫存' : '已新增庫存'}：${(existing ?? stock)!.name}（${id}）${(p.shares ?? 0).toLocaleString('zh-TW')} 股`, 'buy');
+        if (stock) refreshOfficial([...stocksRef.current.map(s => s.id), id]);
+      }
+      return r;
+    }
+    // watch_add（可多檔）
+    const ids = p.ids ?? [];
+    const failed: string[] = [];
+    let added = 0;
+    for (const id of ids) {
+      const existing = stocksRef.current.find(s => s.id === id);
+      let stock: Stock | undefined;
+      if (!existing) {
+        const built = await buildStock(id, p.names?.[id] ?? '', { isObserved: true, isHolding: false });
+        if (!built) { failed.push(`${id}（查無代號）`); continue; }
+        if (req.etfOnly && !built.etfDetails) { failed.push(`${id}（不是 ETF）`); continue; }
+        stock = built;
+      }
+      const r = await runOp({ type: 'watch_add', id, stock });
+      if (r.ok) added++; else failed.push(`${id}（${r.error}）`);
+    }
+    if (added > 0) refreshOfficial(stocksRef.current.map(s => s.id));
+    if (failed.length === 0) {
+      setActionReq(null);
+      notify(`已加入觀察 ${added} 檔`);
+      return { ok: true };
+    }
+    if (added > 0) notify(`已加入觀察 ${added} 檔；未加入：${failed.join('、')}`, 'sell');
+    return { ok: false, error: `未加入：${failed.join('、')}` };
+  };
+
+  /** 明細側欄的持股編輯：股數 0 視為清空（保留列）；其他一律驗證後寫入 */
+  const handleUpdatePortfolio = async (id: string, shares: number, cost: number) => {
+    const r = shares === 0 ? await runOp({ type: 'holding_clear', id }) : await runOp({ type: 'holding_upsert', id, shares, cost });
+    notify(r.ok ? '已更新庫存。' : `儲存失敗：${r.error}`, r.ok ? 'neutral' : 'sell');
   };
 
   const handleExportHoldings = async () => {
     const r = await exportPortfolioXlsx(stocks);
     notify(r ? `已匯出 ${r.count} 檔持股（不含股數為 0）：${r.fileName}` : '目前沒有股數大於 0 的持股可匯出。', r ? 'buy' : 'neutral');
-  };
-
-  // Export JSON (today.json) to Clipboard with strict v3.2 prompts
-  const handleCopyAIPrompt = () => {
-    const promptBody = generateV32MasterPromptWithJson(stocks, market, globalIndices);
-
-    // Traditional document copy fallback for robust cross-browser iframe compatibility
-    const textarea = document.createElement('textarea');
-    textarea.value = promptBody;
-    textarea.style.position = 'fixed'; // Avoid scrolling to bottom
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-    
-    try {
-      document.execCommand('copy');
-      setIsCopied(true);
-      setTimeout(() => setIsCopied(false), 2000);
-    } catch (err) {
-      console.error('Fallback copy failed:', err);
-    }
-    
-    document.body.removeChild(textarea);
   };
 
   const [currentView, setCurrentView] = useState<'dashboard' | 'inventory' | 'etf'>('dashboard');
@@ -562,7 +611,7 @@ export default function App() {
     const quote = qs?.quotes[id];
     if (!info && candles.length === 0 && !(quote && quote.price > 0)) return null;
     let st = makeSkeletonStock({ id, name: info?.name || nameHint || id, ...extra });
-    if (candles.length > 0) st = { ...st, candleHistory: candles, history: candles.map(c => c.close), indicators: computeIndicators(candles) };
+    if (candles.length > 0) st = { ...st, dailyCandles: candles, candleHistory: candles, history: candles.map(c => c.close), indicators: computeIndicators(candles) };
     if (quote && quote.price > 0) st = applyQuote(st, { ...quote, receivedAt: Date.now() });
     else if (candles.length > 0) {
       const last = candles[candles.length - 1];
@@ -582,130 +631,12 @@ export default function App() {
     return { id: local ? local.id : (code || t.toUpperCase()), local };
   };
 
-  // 新增／更新庫存持股（同時加入觀察清單）
-  const handleAddNewInventoryHolding = async (idOrQuery: string, shares: number, cost: number, customName?: string) => {
-    if (!idOrQuery.trim() || shares <= 0 || cost < 0) return;
-    const { id: stockId, local } = parseCodeFromQuery(idOrQuery);
-
-    const existing = stocksRef.current.find(s => s.id === stockId || s.name === idOrQuery.trim());
-    if (existing) {
-      setStocks(prev => prev.map(s => s.id === existing.id ? { ...s, isObserved: true, isHolding: true, shares, cost } : s));
-      try {
-        await Promise.all([saveWatch([{ stock_id: existing.id, custom_name: existing.customName ?? null, note: null }]), saveHoldings([{ stock_id: existing.id, shares, cost }])]);
-      } catch (e) { notify(`儲存失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell'); return; }
-      setSelectedStockId(existing.id);
-      setLastAddedHolding({ id: existing.id, name: existing.name, shares, cost });
-      notify(`已更新持股：${existing.name} (${existing.id})，股數 ${shares.toLocaleString()}，均價 NT$ ${cost}`, 'buy');
-      return;
-    }
-
-    const built = await buildStock(stockId, customName?.trim() || local?.name || '', { shares, cost, isHolding: true, isObserved: true, customName: customName?.trim() || null });
-    if (!built) {
-      notify(`查無代號「${stockId}」，請確認是否為上市／上櫃股票或 ETF。`, 'sell');
-      return;
-    }
-    try {
-      await Promise.all([saveWatch([{ stock_id: stockId, custom_name: customName?.trim() || null, note: null }]), saveHoldings([{ stock_id: stockId, shares, cost }])]);
-    } catch (e) { notify(`儲存失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell'); return; }
-    setStocks(prev => [built, ...prev.filter(s => s.id !== stockId)]);
-    setSelectedStockId(stockId);
-    setLastAddedHolding({ id: stockId, name: built.name, shares, cost });
-    notify(`已新增持股「${built.name} (${stockId})」，並自動加入觀察清單。`, 'buy');
-    refreshOfficial([...stocksRef.current.map(s => s.id), stockId]);
-    loadHistoryFor([stockId]).catch(() => {});
-  };
-
-  const handleAddInventory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const targetId = invInputMode === 'select' ? invSelectId : (invMatchedInfo?.id || invInputQuery.trim());
-    const targetName = invMatchedInfo?.name || '';
-    const sharesNum = Number(invShares);
-    const costNum = Number(invCost);
-    if (!targetId || sharesNum <= 0 || costNum < 0) {
-      notify('請輸入有效之股票代號、股數與每股平均成本！');
-      return;
-    }
-    setIsSubmittingInventory(true);
-    try {
-      await handleAddNewInventoryHolding(targetId, sharesNum, costNum, targetName);
-      setInvInputQuery(''); setInvMatchedInfo(null); setInvSelectId(''); setInvShares(''); setInvCost(''); setInvDropdownOpen(false);
-    } finally {
-      setIsSubmittingInventory(false);
-    }
-  };
-
-  // 加入觀察清單
-  const handleAddStock = async (id: string, name: string, category?: string) => {
-    const cleanId = id.trim().toUpperCase();
-    const cleanName = name.trim();
-    const existing = stocksRef.current.find(s => s.id === cleanId);
-    try {
-      if (existing) {
-        setStocks(prev => prev.map(s => s.id === cleanId ? { ...s, isObserved: true } : s));
-        await saveWatch([{ stock_id: cleanId, custom_name: existing.customName ?? null, note: null }]);
-        notify(`${existing.name} (${cleanId}) 已加入觀察清單！`);
-        return;
-      }
-      const built = await buildStock(cleanId, cleanName.startsWith('台股 ') ? '' : cleanName, { isObserved: true });
-      if (!built) { notify(`查無代號「${cleanId}」，請確認是否為上市／上櫃股票或 ETF。`, 'sell'); return; }
-      if (category && built.etfDetails) built.etfDetails = { ...built.etfDetails, category };
-      await saveWatch([{ stock_id: cleanId, custom_name: null, note: null }]);
-      setStocks(prev => [built, ...prev.filter(s => s.id !== cleanId)]);
-      setSelectedStockId(cleanId);
-      notify(`已新增 ${built.name} (${cleanId}) 至觀察清單！`);
-      refreshOfficial([...stocksRef.current.map(s => s.id), cleanId]);
-      loadHistoryFor([cleanId]).catch(() => {});
-    } catch (e) {
-      notify(`儲存失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell');
-    }
-  };
-
-  /** 批次加入觀察清單：以空白、逗號或換行分隔多個代號（例如 "2330 2317, 00878"） */
-  const handleBulkAddWatch = async (raw: string) => {
-    const ids = Array.from(new Set(raw.split(/[\s,，、;；]+/).map(x => x.trim().toUpperCase()).filter(Boolean)));
-    if (ids.length === 0) return;
-    let ok = 0; const bad: string[] = [];
-    for (const id of ids) {
-      if (stocksRef.current.some(s => s.id === id && s.isObserved !== false)) continue;
-      const before = stocksRef.current.length;
-      await handleAddStock(id, '');
-      if (stocksRef.current.length > before || stocksRef.current.some(s => s.id === id)) ok++; else bad.push(id);
-    }
-    notify(`批次加入完成：成功 ${ok} 檔${bad.length ? `，查無 ${bad.join('、')}` : ''}。`);
-  };
-
   const handleSetTag = async (stockId: string, tag: RiskTagKind, enabled: boolean) => {
     try {
       if (enabled) await setUserTag(stockId, tag, true);
       else await setUserTag(stockId, tag, false); // 以 enabled=false 覆寫系統預設，亦可關閉預設標籤
       await refreshOfficial(stocksRef.current.map(x => x.id));
     } catch (e) { notify(`標籤更新失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell'); }
-  };
-
-  const handleRemoveStock = async (id: string) => {
-    try {
-      await removeWatch(id);
-      setStocks(prev => prev
-        .map(s => s.id === id ? { ...s, isObserved: false } : s)
-        .filter(s => s.isHolding || s.isObserved !== false));
-      notify('股票已從觀察清單中移除。');
-      if (selectedStockId === id) {
-        const remaining = stocksRef.current.filter(s => s.id !== id && s.isObserved !== false);
-        if (remaining.length > 0) setSelectedStockId(remaining[0].id);
-      }
-    } catch (e) { notify(`移除失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell'); }
-  };
-
-  const handleToggleWatch = async (id: string) => {
-    const cur = stocksRef.current.find(s => s.id === id);
-    if (!cur) return;
-    const next = cur.isObserved === false;
-    try {
-      if (next) await saveWatch([{ stock_id: id, custom_name: cur.customName ?? null, note: null }]);
-      else await removeWatch(id);
-      setStocks(prev => prev.map(s => s.id === id ? { ...s, isObserved: next } : s));
-      notify('已更新觀察狀態！');
-    } catch (e) { notify(`儲存失敗：${e instanceof Error ? e.message : '資料庫錯誤'}`, 'sell'); }
   };
 
   const handleUpdateStockName = async (id: string, newName: string) => {
@@ -884,9 +815,8 @@ export default function App() {
                     selectedStockId={selectedStockId}
                     onSelectStock={selectFromHome}
                     rulesCountMap={rulesCountMap}
-                    onAddStock={handleAddStock}
-                    onBulkAdd={handleBulkAddWatch}
-                    onRemoveStock={handleRemoveStock}
+                    onRequestAdd={() => setActionReq({ kind: 'watch_add' })}
+                    onRemoveStock={(id) => setActionReq({ kind: 'watch_remove', id })}
                     onUpdateStockName={handleUpdateStockName}
                     onResetStockName={handleResetStockName}
                     officialVersion={officialVersion}
@@ -981,8 +911,6 @@ export default function App() {
                   source: syncSource, liveCount: quoteMeta.liveCount, totalCount: quoteMeta.totalCount,
                   lastSync: lastSyncTime, stale: quoteMeta.stale || !!syncError, marketOpen: isMarketOpen(), official: officialStatus,
                 }}
-                onCopyAIPrompt={handleCopyAIPrompt}
-                isCopied={isCopied}
                 onNavigateToDashboard={(id) => {
                   setSelectedStockId(id);
                   setCurrentView('dashboard');
@@ -995,312 +923,15 @@ export default function App() {
             </section>
 
             {/* 新增庫存持股功能 (可自行輸入股票代碼，如新增3293鈊象，並予以對應) */}
-            <section className="bg-white border border-slate-200/80 rounded-2xl shadow-sm p-4 sm:p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                <div>
-                  <h3 className="font-black text-slate-900 text-sm font-display flex items-center gap-2">
-                    <Plus className="w-4 h-4 text-indigo-600" />
-                    <span>新增庫存持股 / 快速自選登錄</span>
-                    <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full font-bold">
-                      支援任意台股代碼與即時自動對應
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    可自行輸入股票代碼 (例如輸入 <span className="font-bold text-indigo-600">3293</span> 或 <span className="font-bold text-indigo-600">3293鈊象</span>)，系統即時自動對應股名、市場與參考市價；確認新增後儀表板將自動增加走勢與技術診斷！
-                  </p>
-                </div>
-                
-                {/* 模式切換按鈕 */}
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold shrink-0 self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInvInputMode('input');
-                      setInvSelectId('');
-                    }}
-                    className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
-                      invInputMode === 'input' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                    }`}
-                  >
-                    ✏️ 自行輸入代碼
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInvInputMode('select');
-                      setInvInputQuery('');
-                      setInvMatchedInfo(null);
-                    }}
-                    className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
-                      invInputMode === 'select' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                    }`}
-                  >
-                    📋 從現有清單選擇
-                  </button>
-                </div>
+            <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-black text-slate-900 text-sm">庫存管理</h3>
+                <p className="text-xs text-slate-600 mt-0.5">新增庫存只建立庫存列，不會加入觀察清單；股數須為正整數，成本為 0 以上的數字。</p>
               </div>
-
-              {/* 快捷常用標的標籤 (特別強調 3293 鈊象) */}
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-slate-400 font-bold text-[11px]">快捷填入範例:</span>
-                {[
-                  { id: '3293', name: '鈊象', price: 801.0, desc: '商用遊戲機/線上博弈 (上櫃)' },
-                  { id: '2330', name: '台積電', price: 2430.0, desc: '晶圓代工龍頭' },
-                  { id: '2454', name: '聯發科', price: 1450.0, desc: 'IC設計龍頭' },
-                  { id: '00927', name: '群益半導體收益', price: 19.5, desc: '半導體高息ETF' },
-                  { id: '00919', name: '群益台灣精選高息', price: 25.0, desc: '高股息ETF' },
-                  { id: '00878', name: '國泰永續高股息', price: 22.0, desc: '高股息ETF' },
-                ].map(item => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setInvInputMode('input');
-                      setInvInputQuery(`${item.id} ${item.name}`);
-                      setInvCost(item.price.toString());
-                      if (!invShares || invShares === '0') setInvShares('1000');
-                    }}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-200/80 hover:border-indigo-300 transition-all cursor-pointer font-bold text-slate-700 hover:text-indigo-700 text-[11px]"
-                    title={item.desc}
-                  >
-                    <Plus className="w-3 h-3 text-indigo-600" />
-                    <span>{item.id} {item.name}</span>
-                    <span className="text-[10px] text-slate-400 font-mono">${item.price}</span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Add holding form */}
-              <form onSubmit={handleAddInventory} className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                  
-                  {/* Field 1: Stock identifier input or select */}
-                  <div className="md:col-span-4 relative">
-                    <label className="text-[11px] font-black text-slate-500 uppercase tracking-wider mb-1 block">
-                      {invInputMode === 'input' ? '1. 股票代碼或名稱 (如 3293、鈊象)' : '1. 選擇觀察清單中之標的'}
-                    </label>
-
-                    {invInputMode === 'input' ? (
-                      <div className="relative">
-                        <div className="relative">
-                          <input
-                            type="text"
-                            required
-                            placeholder="輸入代碼或名稱，如 3293 或 3293鈊象..."
-                            value={invInputQuery}
-                            onChange={(e) => {
-                              setInvInputQuery(e.target.value);
-                              setInvDropdownOpen(true);
-                            }}
-                            onFocus={() => setInvDropdownOpen(true)}
-                            className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 pl-9 font-bold text-slate-800 text-xs focus:outline-none focus:border-indigo-500 focus:bg-white shadow-2xs transition-all"
-                          />
-                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                          {invInputQuery && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setInvInputQuery('');
-                                setInvMatchedInfo(null);
-                                setInvDropdownOpen(false);
-                              }}
-                              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Autocomplete Candidate Dropdown */}
-                        {invDropdownOpen && invInputQuery.trim().length > 0 && (
-                          <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-50 max-h-56 overflow-y-auto divide-y divide-slate-100 text-xs">
-                            {searchTaiwanStocks(invInputQuery).slice(0, 8).map(stockItem => (
-                              <button
-                                key={stockItem.id}
-                                type="button"
-                                onClick={() => {
-                                  setInvInputQuery(`${stockItem.id} ${stockItem.name}`);
-                                  setInvDropdownOpen(false);
-                                }}
-                                className="w-full text-left px-3.5 py-2 hover:bg-indigo-50 flex items-center justify-between cursor-pointer transition-colors"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono font-black text-indigo-700">{stockItem.id}</span>
-                                  <span className="font-bold text-slate-800">{stockItem.name}</span>
-                                  <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">
-                                    {stockItem.market} · {stockItem.category}
-                                  </span>
-                                </div>
-                                <span className="text-[10px] text-indigo-600 font-bold">點擊選取</span>
-                              </button>
-                            ))}
-                            {searchTaiwanStocks(invInputQuery).length === 0 && (
-                              <div className="px-3.5 py-3 text-slate-400 text-center text-xs">
-                                亦可直接輸入代號「{invInputQuery}」，系統將自動線索配對並抓取報價！
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <select
-                        required
-                        value={invSelectId}
-                        onChange={(e) => {
-                          const sid = e.target.value;
-                          setInvSelectId(sid);
-                          const matched = stocks.find(s => s.id === sid);
-                          if (matched) {
-                            setInvCost(matched.cost > 0 ? matched.cost.toString() : matched.price.toString());
-                          }
-                        }}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold text-slate-800 text-xs cursor-pointer focus:outline-none focus:border-indigo-500 focus:bg-white shadow-2xs"
-                      >
-                        <option value="">選擇現有標的...</option>
-                        {stocks.map(s => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.id}) · 現價 NT$ {s.price.toFixed(2)}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-
-                  {/* Field 2: Shares input */}
-                  <div className="md:col-span-3">
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-[11px] font-black text-slate-500 uppercase tracking-wider block">
-                        2. 今餘股數
-                      </label>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {invShares ? `${(Number(invShares) / 1000).toFixed(1)} 張` : '1張 = 1,000股'}
-                      </span>
-                    </div>
-                    <input
-                      type="number"
-                      required
-                      min="1"
-                      placeholder="股數 (如: 1000)"
-                      value={invShares}
-                      onChange={(e) => setInvShares(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 font-bold font-mono text-slate-800 text-xs focus:outline-none focus:border-indigo-500 focus:bg-white shadow-2xs"
-                    />
-                  </div>
-
-                  {/* Field 3: Average cost input */}
-                  <div className="md:col-span-3">
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-[11px] font-black text-slate-500 uppercase tracking-wider block">
-                        3. 每股平均成本 (NT$)
-                      </label>
-                      {invMatchedInfo?.price && (
-                        <button
-                          type="button"
-                          onClick={() => setInvCost(invMatchedInfo.price.toString())}
-                          className="text-[10px] text-indigo-600 hover:underline cursor-pointer font-bold"
-                        >
-                          填入參考價 ${invMatchedInfo.price}
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      type="number"
-                      step="0.01"
-                      required
-                      min="0"
-                      placeholder="買進均價"
-                      value={invCost}
-                      onChange={(e) => setInvCost(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 font-bold font-mono text-slate-800 text-xs focus:outline-none focus:border-indigo-500 focus:bg-white shadow-2xs"
-                    />
-                  </div>
-
-                  {/* Field 4: Submit button */}
-                  <div className="md:col-span-2">
-                    <button
-                      type="submit"
-                      disabled={isSubmittingInventory}
-                      className={`w-full py-2 px-3.5 rounded-xl font-black text-xs transition-all cursor-pointer shadow-sm flex items-center justify-center gap-1.5 ${
-                        isSubmittingInventory
-                          ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                          : 'bg-indigo-600 hover:bg-indigo-700 text-white active:scale-98 shadow-indigo-600/10'
-                      }`}
-                    >
-                      {isSubmittingInventory ? (
-                        <>
-                          <Activity className="w-3.5 h-3.5 animate-spin" />
-                          <span>新增中...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>新增持股</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Quick share buttons row */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold text-slate-500">
-                  <span className="text-slate-400">快速股數:</span>
-                  {[
-                    { label: '1,000股 (1張)', val: '1000' },
-                    { label: '2,000股 (2張)', val: '2000' },
-                    { label: '5,000股 (5張)', val: '5000' },
-                    { label: '10,000股 (10張)', val: '10000' },
-                  ].map(btn => (
-                    <button
-                      key={btn.val}
-                      type="button"
-                      onClick={() => setInvShares(btn.val)}
-                      className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-colors"
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Auto-matching Feedback Card (並予以對應) */}
-                {invMatchedInfo && (
-                  <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 animate-fade-in text-xs">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                        <CheckCircle2 className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-emerald-900">
-                            已成功對應標的：
-                          </span>
-                          <span className="font-mono font-black text-emerald-800 bg-white px-1.5 py-0.5 rounded border border-emerald-200">
-                            {invMatchedInfo.id}
-                          </span>
-                          <span className="font-black text-slate-900 text-sm">
-                            {invMatchedInfo.name}
-                          </span>
-                          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">
-                            {invMatchedInfo.market || '台股'} · {invMatchedInfo.category || '個股'}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-emerald-700 mt-0.5">
-                          即時參考市價: <span className="font-mono font-black">NT$ {invMatchedInfo.price.toFixed(2)}</span>
-                          {invShares && invCost && Number(invShares) > 0 && Number(invCost) > 0 && (
-                            <span className="ml-2 font-medium">
-                              · 預估投入本金: <span className="font-mono font-black text-slate-900">NT$ {(Number(invShares) * Number(invCost)).toLocaleString()}</span> ({(Number(invShares) / 1000).toFixed(1)}張)
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="text-[11px] text-emerald-700 font-bold bg-white/70 px-2.5 py-1 rounded-lg border border-emerald-200 shrink-0 flex items-center gap-1">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                      <span>確認後自動連動儀表板即時分析</span>
-                    </div>
-                  </div>
-                )}
-              </form>
+              <button type="button" onClick={() => setActionReq({ kind: 'holding_add' })} data-testid="btn-holding-add"
+                className="min-h-10 px-4 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                <Plus aria-hidden="true" className="w-4 h-4" /> 新增庫存
+              </button>
             </section>
 
             {/* Portfolio detail list card */}
@@ -1389,66 +1020,24 @@ export default function App() {
                               {pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%
                             </td>
                             <td className="py-3 px-4 text-center">
-                              {isEditing ? (
-                                <div className="flex justify-center gap-1.5">
-                                  <button
-                                    onClick={() => {
-                                      handleUpdatePortfolio(stock.id, editShares, editCost);
-                                      setEditingStockId(null);
-                                      setToast({
-                                        id: `toast-${Date.now()}`,
-                                        message: `已更新 ${stock.name} 庫存持股明細`,
-                                        type: 'neutral'
-                                      });
-                                    }}
-                                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] px-2.5 py-1 rounded-lg transition-colors flex items-center gap-1 cursor-pointer shadow-xs"
-                                  >
-                                    <Save className="w-3 h-3" /> 儲存
-                                  </button>
-                                  <button
-                                    onClick={() => setEditingStockId(null)}
-                                    className="bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[10px] px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                                  >
-                                    取消
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="flex justify-center items-center gap-1.5">
-                                  <button
-                                    onClick={() => {
-                                      setSelectedStockId(stock.id);
-                                      setCurrentView('dashboard');
-                                    }}
-                                    className="text-emerald-700 hover:text-emerald-850 hover:bg-emerald-50 font-bold text-[10px] px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 border border-emerald-200"
-                                    title="前往儀表板查看即時走勢圖與CAN SLIM指標診斷"
-                                  >
-                                    <LayoutDashboard className="w-3 h-3" /> 儀表板
-                                  </button>
-                                  <button
-                                    onClick={() => {
-                                      setEditingStockId(stock.id);
-                                      setEditShares(stock.shares);
-                                      setEditCost(stock.cost);
-                                    }}
-                                    className="text-indigo-600 hover:text-indigo-850 hover:bg-indigo-50 font-bold text-[10px] px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 border border-indigo-100"
-                                  >
-                                    <Edit3 className="w-3 h-3" /> 編輯
-                                  </button>
-                                  <ConfirmButton
-                                    label="清空"
-                                    confirmLabel="確定清空？"
-                                    title="股數與成本歸 0，但保留這一列"
-                                    onConfirm={() => { handleClearHolding(stock.id); notify(`已清空 ${stock.name} 股數（保留於明細）`); }}
-                                  />
-                                  <ConfirmButton
-                                    label="移除"
-                                    confirmLabel="確定移除？"
-                                    title="從庫存明細刪除這一列"
-                                    danger
-                                    onConfirm={() => handleRemoveHolding(stock.id)}
-                                  />
-                                </div>
-                              )}
+                              <div className="flex flex-wrap justify-center items-center gap-1.5">
+                                <button type="button" onClick={() => { setSelectedStockId(stock.id); setCurrentView('dashboard'); }}
+                                  className="min-h-9 text-slate-700 hover:bg-slate-50 font-bold text-[11px] px-2.5 rounded-md border border-slate-300 cursor-pointer inline-flex items-center gap-1">
+                                  <LayoutDashboard aria-hidden="true" className="w-3 h-3" /> 明細
+                                </button>
+                                <button type="button" onClick={() => setActionReq({ kind: 'holding_edit', id: stock.id })}
+                                  className="min-h-9 text-indigo-700 hover:bg-indigo-50 font-bold text-[11px] px-2.5 rounded-md border border-indigo-200 cursor-pointer inline-flex items-center gap-1">
+                                  <Edit3 aria-hidden="true" className="w-3 h-3" /> 編輯庫存
+                                </button>
+                                <button type="button" disabled={stock.shares === 0} onClick={() => setActionReq({ kind: 'holding_clear', id: stock.id })}
+                                  className="min-h-9 text-slate-700 hover:bg-slate-50 font-bold text-[11px] px-2.5 rounded-md border border-slate-300 cursor-pointer disabled:opacity-40">
+                                  清空股數（保留列）
+                                </button>
+                                <button type="button" onClick={() => setActionReq({ kind: 'holding_remove', id: stock.id })}
+                                  className="min-h-9 text-up hover:bg-up-soft font-bold text-[11px] px-2.5 rounded-md border border-up/40 cursor-pointer">
+                                  刪除庫存
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1477,14 +1066,14 @@ export default function App() {
           <div className="animate-fade-in">
             <EtfAnalysis 
               stocks={stocks} 
-              onToggleWatch={handleToggleWatch}
-              onAddObservedStock={handleAddStock}
-              onRemoveObservedStock={handleRemoveStock}
+              onRequestAction={(r) => setActionReq(r)}
               onUpdateStockName={handleUpdateStockName}
               onResetStockName={handleResetStockName}
             />
           </div>
         )}
+
+        <PortfolioActionDialog request={actionReq} stocks={stocks} onCancel={() => setActionReq(null)} onSubmit={handleAction} />
 
         <footer className="py-6 text-xs text-slate-600 border-t border-slate-200 mt-4">
           <p>資料來源：證交所／櫃買中心／集保開放資料與 Yahoo（報價）。無報價顯示「—」；資料過期或不完整時只標示「待核對」，不進排名、不觸發正式警報。本系統僅供觀察，非投資建議。</p>

@@ -23,6 +23,7 @@ import {
   STOCK_META_DICTIONARY,
   RECENT_3DAY_NEWS
 } from '../utils/aiDecisionEngine';
+import { copyText } from '../utils/clipboard';
 
 interface ReportGeneratorProps {
   stocks: Stock[];
@@ -158,6 +159,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
   const [viewMode, setViewMode] = useState<'visual' | 'markdown'>('visual');
   const [reportMarkdown, setReportMarkdown] = useState<string>('');
   const [copiedType, setCopiedType] = useState<'markdown' | 'system_prompt' | null>(null);
+  const [copyFail, setCopyFail] = useState<{ type: 'markdown' | 'system_prompt'; reason: string } | null>(null);
 
   // Initialize selected month
   useEffect(() => {
@@ -190,38 +192,21 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
 
   const currentMonthCycle = industryCycles.find(c => c.month === selectedMonth) || industryCycles[0];
 
-  const handleCopyMarkdown = () => {
-    const textarea = document.createElement('textarea');
-    textarea.value = reportMarkdown;
-    textarea.style.position = 'fixed';
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      document.execCommand('copy');
-      setCopiedType('markdown');
-      setTimeout(() => setCopiedType(null), 2500);
-    } catch (e) {
-      console.error('Failed to copy', e);
+  /** 只複製到剪貼簿、不送出；瀏覽器明確回報成功才顯示「已複製」，失敗如實顯示原因 */
+  const doCopy = async (type: 'markdown' | 'system_prompt', text: string) => {
+    setCopyFail(null);
+    const r = await copyText(text);
+    if (r.ok) {
+      setCopiedType(type);
+      setTimeout(() => setCopiedType((cur) => (cur === type ? null : cur)), 2500);
+    } else {
+      setCopiedType(null);
+      setCopyFail({ type, reason: r.reason ?? '未知原因' });
     }
-    document.body.removeChild(textarea);
   };
-
-  const handleCopySystemPrompt = () => {
-    const fullPrompt = generateV32MasterPromptWithJson(stocks, market, globalIndices);
-    const textarea = document.createElement('textarea');
-    textarea.value = fullPrompt;
-    textarea.style.position = 'fixed';
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      document.execCommand('copy');
-      setCopiedType('system_prompt');
-      setTimeout(() => setCopiedType(null), 2500);
-    } catch (e) {
-      console.error('Failed to copy system prompt', e);
-    }
-    document.body.removeChild(textarea);
-  };
+  const handleCopyMarkdown = () => doCopy('markdown', reportMarkdown);
+  const handleCopySystemPrompt = () => doCopy('system_prompt', generateV32MasterPromptWithJson(stocks, market, globalIndices));
+  const hasHoldings = stocks.some((s) => s.shares > 0);
 
   return (
     <div id="ai-v32-report-generator" className="space-y-6">
@@ -255,12 +240,12 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
               {copiedType === 'system_prompt' ? (
                 <>
                   <Check className="w-4 h-4 text-emerald-200" />
-                  <span>已複製 AI System Prompt!</span>
+                  <span>已複製 AI Prompt＋today.json</span>
                 </>
               ) : (
                 <>
                   <Zap className="w-4 h-4 text-amber-700" />
-                  <span>複製 AI v3.2 Prompt (today.json)</span>
+                  <span>複製 AI Prompt＋today.json</span>
                 </>
               )}
             </button>
@@ -283,6 +268,25 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
               )}
             </button>
           </div>
+        </div>
+
+        {/* 複製狀態與提醒：只複製、不送出；失敗不顯示成功 */}
+        <div className="relative z-10 mt-4 space-y-1.5 text-xs" aria-live="polite">
+          {hasHoldings && (
+            <p id="copy-privacy-note" className="text-pending bg-pending-soft border border-pending/30 rounded-md px-3 py-2">
+              內容含您的持股股數與成本。按下按鈕只會複製到剪貼簿，不會送出到任何地方；貼到外部 AI 服務前請先檢查並刪除不想分享的部分。
+            </p>
+          )}
+          {copiedType && (
+            <p role="status" className="text-slate-700">
+              {copiedType === 'markdown' ? '已複製 Markdown 報告到剪貼簿（尚未送出）。' : '已複製 AI Prompt＋today.json 到剪貼簿（尚未送出）。'}
+            </p>
+          )}
+          {copyFail && (
+            <p role="alert" className="text-up font-bold">
+              複製失敗：{copyFail.reason}。內容未複製，請改用「Markdown 原文」頁籤手動選取。
+            </p>
+          )}
         </div>
 
         {/* Report Type Tabs */}
@@ -403,7 +407,7 @@ export default function ReportGenerator({ stocks, market, globalIndices = {} }: 
                 <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200">
                   <div className="text-[11px] text-slate-400">台積電定海神針</div>
                   <div className="text-sm font-black text-emerald-700 mt-0.5">
-                    ${enrichedStocks.find(s => s.id === '2330')?.price.toLocaleString() || '2,430'}
+                    {(() => { const p = enrichedStocks.find(s => s.id === '2330')?.price; return p && p > 0 ? `$${p.toLocaleString()}` : '—'; })()}
                   </div>
                 </div>
               </div>

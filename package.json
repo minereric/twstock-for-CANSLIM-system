@@ -9,9 +9,10 @@
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx tests/risk.test.ts && tsx tests/quotes.test.ts && tsx tests/inst-window.test.ts && tsx tests/data-sources.test.ts && tsx tests/quote-time.test.ts && tsx tests/parsers.test.ts && tsx tests/report.test.ts",
+    "test": "tsx tests/risk.test.ts && tsx tests/quotes.test.ts && tsx tests/inst-window.test.ts && tsx tests/data-sources.test.ts && tsx tests/quote-time.test.ts && tsx tests/chart-series.test.ts && tsx tests/portfolio-ops.test.ts && tsx tests/parsers.test.ts && tsx tests/report.test.ts",
     "dev:preview": "VITE_DATA_MODE=preview vite --port 3000 --host 0.0.0.0",
-    "build:preview": "VITE_DATA_MODE=preview vite build --outDir dist-preview"
+    "build:preview": "VITE_DATA_MODE=preview vite build --outDir dist-preview",
+    "e2e:preview": "node e2e/preview-acceptance.cjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

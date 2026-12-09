@@ -15,7 +15,9 @@ import { currentScenario } from './scenarios';
 export { currentScenario, PREVIEW_SCENARIOS, PREVIEW_SCENARIO_KEY, type PreviewScenario } from './scenarios';
 
 /* ---------------- 合成標的 ---------------- */
-interface Spec { id: string; name: string; market: 'TWSE' | 'TPEx' | null; base: number; drift: number; etf?: boolean; industry?: string }
+interface Spec { id: string; name: string; market: 'TWSE' | 'TPEx' | null; base: number; drift: number; etf?: boolean; industry?: string; days?: number }
+/** 預設合成日 K 長度：足夠讓近 3 個月視窗內的年線 MA240 全段可算 */
+const DEFAULT_DAYS = 330;
 const SPECS: Spec[] = [
   { id: 'D101', name: '樣本晶圓', market: 'TWSE', base: 820, drift: 0.0012, industry: '半導體業' },
   { id: 'D102', name: '樣本電子', market: 'TWSE', base: 145, drift: 0.0004, industry: '其他電子業' },
@@ -23,10 +25,13 @@ const SPECS: Spec[] = [
   { id: 'D104', name: '樣本航運', market: 'TWSE', base: 63.2, drift: 0.0002, industry: '航運業' },
   { id: 'D105', name: '樣本金控', market: 'TWSE', base: 31.8, drift: 0.0003, industry: '金融保險業' },
   { id: 'D106', name: '樣本記憶體', market: 'TWSE', base: 48.6, drift: -0.0004, industry: '半導體業' },
-  { id: 'D201', name: '樣本櫃買', market: 'TPEx', base: 112, drift: 0.0006, industry: '電子零組件業' },
-  { id: 'D202', name: '樣本未知市場', market: null, base: 77.5, drift: 0.0001, industry: '其他業' },
+  { id: 'D201', name: '樣本櫃買', market: 'TPEx', base: 112, drift: 0.0006, industry: '電子零組件業', days: 240 }, // 剛好 240 個交易日：年線只有最後一天
+  { id: 'D202', name: '樣本未知市場', market: null, base: 77.5, drift: 0.0001, industry: '其他業', days: 120 }, // 歷史不足：年線資料不足
   { id: '00000', name: '樣本市值型ETF', market: 'TWSE', base: 52.3, drift: 0.0005, etf: true },
   { id: '00001', name: '樣本高息ETF', market: 'TWSE', base: 18.9, drift: 0.0001, etf: true },
+  // 下列兩檔一開始不在觀察也不在庫存，用來測試「加入觀察」「新增庫存」
+  { id: 'D107', name: '樣本電信', market: 'TWSE', base: 118, drift: 0.0002, industry: '通信網路業' },
+  { id: '00002', name: '樣本債券ETF', market: 'TWSE', base: 34.6, drift: -0.0001, etf: true },
 ];
 const MARKET_PROXY: Spec = { id: '0050', name: '大盤代理（合成）', market: 'TWSE', base: 160, drift: 0.0005, etf: true };
 
@@ -67,9 +72,13 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 function candlesFor(spec: Spec, now: number): Candle[] {
   const cal = previewCalendar(now);
   const end = lastTradingDayOnOrBefore(cal, taipeiDate(now))!;
-  const days = tradingDaysEndingAt(cal, end, 260)!;
+  // spec.days 指「已收盤確認」的交易日數；今日 13:35 前的盤中 K 會被圖表排除，所以多產生一根
+  const tpe = new Date(now + 8 * 3600_000);
+  const intraday = end === taipeiDate(now) && tpe.getUTCHours() * 60 + tpe.getUTCMinutes() < 13 * 60 + 35;
+  const n = (spec.days ?? DEFAULT_DAYS) + (intraday ? 1 : 0);
+  const days = tradingDaysEndingAt(cal, end, n)!;
   const rnd = prng(spec.id);
-  let px = spec.base / Math.exp(spec.drift * 260);
+  let px = spec.base / Math.exp(spec.drift * n);
   return days.map((time) => {
     const open = px;
     const ret = spec.drift + (rnd() - 0.5) * 0.03;
@@ -178,16 +187,23 @@ export async function loadPortfolio() {
   const d = db();
   return { watch: d.watch.map((w) => ({ ...w })), holdings: d.holdings.map((h) => ({ ...h })) };
 }
+/** write_fail 情境：所有寫入都失敗（測試對話框的失敗回復），記憶體不變 */
+async function writeGate() {
+  await delay(250);
+  if (currentScenario() === 'write_fail') throw new Error('預覽：模擬儲存失敗');
+}
 export async function saveWatch(rows: Mem['watch']) {
+  await writeGate();
   const d = db();
   for (const r of rows) d.watch = [...d.watch.filter((w) => w.stock_id !== r.stock_id), r];
 }
-export async function removeWatch(stockId: string) { db().watch = db().watch.filter((w) => w.stock_id !== stockId); }
+export async function removeWatch(stockId: string) { await writeGate(); db().watch = db().watch.filter((w) => w.stock_id !== stockId); }
 export async function saveHoldings(rows: Mem['holdings']) {
+  await writeGate();
   const d = db();
   for (const r of rows) d.holdings = [...d.holdings.filter((h) => h.stock_id !== r.stock_id), r];
 }
-export async function removeHolding(stockId: string) { db().holdings = db().holdings.filter((h) => h.stock_id !== stockId); }
+export async function removeHolding(stockId: string) { await writeGate(); db().holdings = db().holdings.filter((h) => h.stock_id !== stockId); }
 
 function instRowsFor(id: string, now: number): InstRow[] {
   const kind = INST_CASE[id] ?? 'none';

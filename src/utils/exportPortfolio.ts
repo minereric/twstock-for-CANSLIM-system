@@ -1,12 +1,17 @@
 import { Stock } from '../types';
+import { fmtTaipei } from './safeTime';
+import { countsTowardValue } from './portfolioOps';
 
 /**
  * 一鍵匯出持股明細為 .xlsx（不含股數為 0 的股票）。
  * exceljs 以動態載入，不影響首頁載入速度。
  * 回傳匯出的檔案名稱與筆數；沒有可匯出的持股時回傳 null。
  */
+/** 匯出對象：庫存且股數 > 0；清空（0 股）的列與純觀察不匯出 */
+export const holdingsForExport = (stocks: Stock[]) => stocks.filter(countsTowardValue);
+
 export async function exportPortfolioXlsx(stocks: Stock[]): Promise<{ fileName: string; count: number } | null> {
-  const held = stocks.filter((s) => s.shares > 0);
+  const held = holdingsForExport(stocks);
   if (held.length === 0) return null;
 
   const ExcelJS = (await import('exceljs')).default;
@@ -46,7 +51,7 @@ export async function exportPortfolioXlsx(stocks: Stock[]): Promise<{ fileName: 
         formula: `IF(H${r}=0,0,J${r}/H${r}*100)`,
         result: s.cost > 0 ? ((s.price - s.cost) / s.cost) * 100 : 0,
       },
-      quoteTime: s.quoteAsOf ? new Date(s.quoteAsOf).toLocaleString('zh-TW', { hour12: false }) : '',
+      quoteTime: s.quoteAsOf ? (fmtTaipei(s.quoteAsOf, { hour12: false }) === '—' ? '' : fmtTaipei(s.quoteAsOf, { hour12: false })) : '',
     });
   });
 

@@ -86,7 +86,8 @@ export interface Stock {
   prevClose: number;
   volume: number;
   history: number[]; // rolling price history
-  candleHistory: Candle[]; // candlestick history
+  candleHistory: Candle[]; // candlestick history（含已套用的即時報價）
+  dailyCandles?: Candle[]; // 歷史日 K 原始資料（不含即時報價），走勢圖與均線／布林通道只用這份
   shares: number; // user owned shares (0 if not owned)
   cost: number; // user cost per share (0 if not owned)
   indicators: StockIndicator;

@@ -4,6 +4,7 @@ import type { GlobalIndex } from '../types';
 import { isMarketOpen } from '../utils/marketHours';
 import { isTradingDay, taipeiDate, type TradingCalendar } from '../utils/tradingCalendar';
 import { dirClass, dirWord, fmtNum, fmtSigned } from '../utils/assess';
+import { fmtTaipei } from '../utils/safeTime';
 
 interface Props {
   indices: Record<string, GlobalIndex & { isLive?: boolean }>;
@@ -22,9 +23,7 @@ interface Props {
 const DATASET_LABEL: Record<string, string> = { inst: '法人', chip: '集保', fundamentals: '基本面' };
 const fmtTime = (iso: string | null | undefined) => {
   if (!iso) return '—';
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return '—';
-  return new Date(t).toLocaleString('zh-TW', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Taipei' });
+  return fmtTaipei(iso); // 無效或超出 Date 範圍 → '—'
 };
 
 /** 首頁第一區：市場狀態、加權指數、資料來源與「資料截至」時間 */

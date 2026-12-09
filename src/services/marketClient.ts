@@ -3,6 +3,7 @@
  * 不經過 Express /api/stocks。fetcher 可注入，方便離線測試斷線情境。
  */
 import type { Candle } from '../types';
+import { parseMs } from '../utils/safeTime';
 import { parseTwseHolidaySchedule, type TradingCalendar } from '../utils/tradingCalendar';
 
 export interface EtfIndicator {
@@ -35,7 +36,7 @@ export function normalizeLiveQuote(raw: any, fetchedAt?: string): LiveQuote | nu
   if (!raw || typeof raw !== 'object') return null;
   const price = Number(raw.price);
   if (!(price > 0)) return null;
-  const t = typeof raw.asOf === 'string' ? Date.parse(raw.asOf) : NaN;
+  const t = parseMs(raw.asOf); // 無效或超出 Date 範圍 → NaN
   const exchange = raw.timeSource === 'exchange' && Number.isFinite(t);
   return {
     ...raw,

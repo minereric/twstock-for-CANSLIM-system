@@ -5,6 +5,7 @@
 
 import { Stock, Candle, StockIndicator, EtfDetails, EtfConstituent, EtfDividend } from '../types';
 import { isEtfId } from './riskEngine';
+import { parseMs, safeTaipeiDate } from './safeTime';
 
 // Helper to generate mock historical candles for a stock
 export function calculateMA(prices: number[], period: number): number {
@@ -389,7 +390,8 @@ const ZERO_IND: StockIndicator = {
 
 /** 尚未取得報價／歷史資料時的空殼（價格為 0 代表「尚無資料」，畫面會顯示載入中而非假價格） */
 export function makeSkeletonStock(p: { id: string; name: string; shares?: number; cost?: number; isHolding?: boolean; isObserved?: boolean; customName?: string | null }): Stock {
-  return {
+  // ETF 身分不依賴報價：報價斷線時 ETF 仍要出現在 ETF 頁（淨值 0 → 畫面顯示「—」）
+  return updateEtfDetails({
     id: p.id,
     name: p.customName || p.name,
     customName: p.customName || undefined,
@@ -405,7 +407,7 @@ export function makeSkeletonStock(p: { id: string; name: string; shares?: number
     isObserved: p.isObserved ?? true,
     isHolding: p.isHolding ?? false,
     quoteStatus: 'loading',
-  };
+  }, null);
 }
 
 /** 把即時報價合併進最新一根日 K（同一天更新，新的一天則新增），並重算指標；不產生任何隨機值 */
@@ -422,12 +424,12 @@ export interface QuoteInput {
 
 export function applyQuote(s: Stock, q: QuoteInput): Stock {
   if (!(q.price > 0)) return { ...s, quoteStatus: s.price > 0 ? 'stale' : 'error' };
-  const asOfMs = q.timeSource === 'exchange' && q.asOf ? Date.parse(q.asOf) : NaN;
+  const asOfMs = q.timeSource === 'exchange' ? parseMs(q.asOf) : NaN; // 超出 Date 範圍視為缺值
   const hasTime = Number.isFinite(asOfMs);
   let candles = s.candleHistory;
   if (candles.length > 0) {
     // 只有「上游揭示的報價時間」能決定是哪一天的 K 棒；時間缺漏時不動日 K
-    const day = hasTime ? new Date(asOfMs + 8 * 3600e3).toISOString().slice(0, 10) : '';
+    const day = hasTime ? (safeTaipeiDate(asOfMs) ?? '') : '';
     const last = candles[candles.length - 1];
     candles = candles.slice();
     if (day && day === last.time) {

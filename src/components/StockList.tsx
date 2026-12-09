@@ -385,8 +385,9 @@ interface StockListProps {
   selectedStockId: string;
   onSelectStock: (id: string) => void;
   rulesCountMap: Record<string, number>;
-  onAddStock: (id: string, name: string) => void;
-  onBulkAdd?: (raw: string) => void;
+  /** 開啟共用「加入觀察」對話框 */
+  onRequestAdd: () => void;
+  /** 開啟共用「移除觀察」確認對話框 */
   onRemoveStock: (id: string) => void;
   onUpdateStockName?: (id: string, newName: string) => void;
   onResetStockName?: (id: string) => void;
@@ -399,8 +400,7 @@ export default function StockList({
   selectedStockId,
   onSelectStock,
   rulesCountMap,
-  onAddStock,
-  onBulkAdd,
+  onRequestAdd,
   onRemoveStock,
   onUpdateStockName,
   onResetStockName,
@@ -414,7 +414,7 @@ export default function StockList({
 
   // Filter stocks based on search and tab selections
   const filteredStocks = stocks.filter((stock) => {
-    const isObs = stock.isObserved !== false;
+    const isObs = stock.isObserved === true; // 只看觀察身分；純庫存不出現在自選觀察
     const matchesSearch = 
       stock.name.includes(searchQuery) || 
       stock.id.includes(searchQuery);
@@ -430,19 +430,9 @@ export default function StockList({
     if (activeTab === 'watch_only') {
       return stock.etfDetails === undefined && isObs;
     }
-    return isObs || stock.shares > 0;
+    return isObs;
   });
 
-  const handleAddSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCode.trim()) return;
-    const multi = /[\s,，、;；]/.test(newCode.trim());
-    if (multi && onBulkAdd) onBulkAdd(newCode);
-    else onAddStock(newCode.trim(), newName.trim()); // 名稱留空時由官方資料自動帶入
-    setNewCode('');
-    setNewName('');
-    setIsAddingOpen(false);
-  };
 
   return (
     <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm flex flex-col overflow-hidden">
@@ -453,59 +443,17 @@ export default function StockList({
           <p className="text-xs text-slate-600">搜尋加入或移除自選；點選查看明細與圖表</p>
         </div>
 
-        {/* Search & Add Stock Autocomplete */}
-        <div className="flex gap-2 w-full md:w-80 shrink-0">
-          <StockSearchAutocomplete
-            observedIds={stocks.filter(s => s.isObserved !== false).map(s => s.id)}
-            onSelectStock={(id, name) => {
-              onAddStock(id, name);
-              onSelectStock(id);
-            }}
-            placeholder="搜尋代號或名稱 (如 2330, 台積電, 00940)..."
-          />
-
-          <button
-            onClick={() => setIsAddingOpen(!isAddingOpen)}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1 transition-all cursor-pointer shadow-sm shrink-0"
-          >
-            {isAddingOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-            手動新增
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onRequestAdd}
+          data-testid="btn-watch-add"
+          className="min-h-10 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm px-4 rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start md:self-auto"
+        >
+          <Plus aria-hidden="true" className="w-4 h-4" />
+          加入觀察
+        </button>
       </div>
 
-      {/* Slide-out or Dropdown Stock Addition Form */}
-      {isAddingOpen && (
-        <form onSubmit={handleAddSubmit} className="bg-slate-50 p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-3 items-end">
-          <div className="flex-1 space-y-1">
-            <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">代號（可一次輸入多檔，以空白或逗號分隔，如 2330 2317 00878）:</label>
-            <input
-              type="text"
-              required
-              placeholder="輸入股票代號..."
-              value={newCode}
-              onChange={(e) => setNewCode(e.target.value)}
-              className="w-full bg-white border border-slate-200 px-3 py-1.5 text-xs rounded-xl focus:outline-none focus:border-indigo-500 font-bold text-slate-700"
-            />
-          </div>
-          <div className="flex-1 space-y-1">
-            <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">名稱（選填，留空自動帶入）:</label>
-            <input
-              type="text"
-              placeholder="輸入股票名稱..."
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              className="w-full bg-white border border-slate-200 px-3 py-1.5 text-xs rounded-xl focus:outline-none focus:border-indigo-500 font-bold text-slate-700"
-            />
-          </div>
-          <button
-            type="submit"
-            className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-4 py-2.5 rounded-xl transition-all cursor-pointer shrink-0"
-          >
-            確定新增
-          </button>
-        </form>
-      )}
 
       {/* Filters (過濾器功能) */}
       <div className="px-4 border-b border-slate-100 bg-slate-50 flex overflow-x-auto gap-2 py-2 text-xs font-bold">

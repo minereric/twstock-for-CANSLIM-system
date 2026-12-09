@@ -5,6 +5,7 @@
  * 抓取時間（quoteFetchedAt）與報價時間（quoteAsOf）分開：只有上游揭示的報價時間能證明「即時」。
  */
 import type { Stock } from '../types';
+import { parseMs } from './safeTime';
 import { isMarketOpen } from './marketHours';
 import { isTradingDay, lastTradingDayOnOrBefore, taipeiDate, taipeiMinutes, type TradingCalendar } from './tradingCalendar';
 
@@ -38,7 +39,7 @@ function referenceTradingDay(now: number, calendar: TradingCalendar): string | n
   return lastTradingDayOnOrBefore(calendar, anchor);
 }
 
-const parseIso = (v: unknown): number => (typeof v === 'string' && v ? Date.parse(v) : NaN);
+const parseIso = parseMs; // 無效或超出 Date 範圍 → NaN（視為缺值，不丟 RangeError）
 
 export function quoteFreshness(s: QuoteTimeFields, now: number = Date.now(), calendar?: TradingCalendar | null): Freshness {
   if (!(s.price > 0)) return { fresh: false, reason: '無報價' };
